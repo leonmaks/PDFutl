@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type Ref } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { localEngine } from '@embedpdf/engine';
 import { StageToken, ZoomMode, type StageViewState } from '@embedpdf/plugin-stage/contract/host';
 import { DocumentGate, Viewer, useCapability, useDocumentId, useDocuments, usePageList, type InitialDocument } from '@embedpdf/react/runtime';
-import { Stage, stagePlugin, useStage, useStageState } from '@embedpdf/react/stage';
+import { Scrollbar, Stage, stagePlugin, useStage } from '@embedpdf/react/stage';
 import { RenderLayer, renderPlugin } from '@embedpdf/react/render';
 import { SearchLayer, searchPlugin } from '@embedpdf/react/search';
 import { SelectionClipboard, SelectionLayer, selectionPlugin } from '@embedpdf/react/selection';
@@ -14,6 +14,8 @@ import { outlinePlugin, useOutline } from '@embedpdf/react/outline';
 import type { PdfBookmark } from './outlineProtocol';
 import type { PdfFragment, PdfReadingPosition, SavedPdfCommentEdit, SavedPdfHighlight } from './pdfAnnotationActivity';
 import type { HostMessage, ViewerMessage } from './protocol';
+import type { PdfSearchMessage } from './pdfSearchProtocol';
+import { clampPdfZoom, type PdfStatusState } from './pdfStatusProtocol';
 import { PdfSearch, type PdfSearchHandle } from './pdfSearch';
 import { PageComments, PdfAnnotationOverlay, usePdfAnnotations } from './pdfAnnotations';
 import './viewer.css';
@@ -185,81 +187,6 @@ function PdfViewPersistence({ user }: { user: string }) {
   return null;
 }
 
-type PageIndicatorHandle = { open(): void };
-
-function PageIndicator({ ref }: { ref: Ref<PageIndicatorHandle> }) {
-  const stage = useStage();
-  const page = useStageState(state => state.currentPageIndex) + 1;
-  const pages = useStageState(state => state.pageCount);
-  const field = useRef<HTMLInputElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  const returnFocus = useRef(false);
-  const [draft, setDraft] = useState<string | null>(null);
-  const [invalid, setInvalid] = useState(false);
-  const editing = draft !== null;
-
-  const open = useCallback(() => {
-    if (editing) {
-      field.current?.focus({ preventScroll: true });
-      field.current?.select();
-    } else {
-      setDraft(String(page));
-    }
-  }, [editing, page]);
-  useImperativeHandle(ref, () => ({ open }), [open]);
-
-  useLayoutEffect(() => {
-    if (editing) {
-      field.current?.focus({ preventScroll: true });
-      field.current?.select();
-    } else if (returnFocus.current) {
-      returnFocus.current = false;
-      button.current?.focus({ preventScroll: true });
-    }
-  }, [editing]);
-
-  function finishEditing(focusButton: boolean) {
-    returnFocus.current = focusButton;
-    setInvalid(false);
-    setDraft(null);
-  }
-
-  function goToPage(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (draft === null) return;
-    const text = draft.trim();
-    const target = Number(text);
-    if (!/^\d+$/.test(text) || target < 1 || target > pages) {
-      setInvalid(true);
-      field.current?.select();
-      return;
-    }
-    finishEditing(true);
-    if (target !== page) stage.goToPage(target - 1, { behavior: 'instant' });
-  }
-
-  if (pages <= 1 && !editing) return null;
-
-  return <form className="page-indicator" aria-label="Current page" data-current-page={page} onSubmit={goToPage}>
-    {editing ? <input ref={field} className="page-number" aria-label="Page number" type="text" inputMode="numeric"
-      size={Math.max(2, String(pages).length)} value={draft} aria-invalid={invalid || undefined}
-      aria-describedby={invalid ? 'page-number-error' : undefined}
-      onChange={event => { setDraft(event.target.value); setInvalid(false); }}
-      onBlur={() => finishEditing(false)} onKeyDown={event => {
-        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
-        event.preventDefault();
-        event.stopPropagation();
-        finishEditing(true);
-    }} /> : <button ref={button} className="page-number" type="button"
-      aria-label={`Page ${page} of ${pages}. Go to page`} title="Go to page"
-      onClick={open}>{page}</button>}
-    <span> / {pages}</span>
-    {invalid && <span className="page-number-error" id="page-number-error" role="alert">
-      Enter a page from 1 to {pages}.
-    </span>}
-  </form>;
-}
-
 function usePublishOutline(bookmarks: readonly PdfBookmark[] | undefined) {
   useEffect(() => {
     if (!bookmarks) return;
@@ -312,15 +239,14 @@ function PdfOutlineBridge() {
   return null;
 }
 
-function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscreen }: {
+function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscreen, cleanReading }: {
   name: string | undefined; user: string; highlights: readonly SavedPdfHighlight[];
   commentEdits: readonly SavedPdfCommentEdit[]; unrestored: readonly SavedPdfCommentEdit[];
-  fullscreen: boolean;
+  fullscreen: boolean; cleanReading: boolean;
 }) {
   const documents = useDocuments();
   const id = useDocumentId();
   const search = useRef<PdfSearchHandle>(null);
-  const pageIndicator = useRef<PageIndicatorHandle>(null);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [exportRequest, setExportRequest] = useState<string>();
   const [notice, setNotice] = useState('');
@@ -334,6 +260,8 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
   }));
   const toggleComments = useCallback(() => setCommentsOpen(value => !value), []);
   const closeComments = useCallback(() => setCommentsOpen(false), []);
+  const postSearch = useCallback((message: PdfSearchMessage) => bridge.postMessage(message), []);
+  const postStatus = useCallback((message: PdfStatusState) => bridge.postMessage(message), []);
   const fragmentPage = fragment && (pages.find(page => page.ref.objectNumber === fragment.pageObjectNumber) ?? pages[fragment.pageIndex]);
 
   useEffect(() => {
@@ -345,10 +273,6 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
           return;
         case 'moveSearch':
           search.current?.move(event.data.direction);
-          return;
-        case 'focusPageNumber':
-          window.focus();
-          pageIndicator.current?.open();
           return;
         case 'togglePageComments':
           window.focus();
@@ -387,12 +311,19 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
   useLayoutEffect(() => {
     function onMenuCommand(event: MessageEvent<HostMessage>) {
       const message = event.data;
+      if (message?.type === 'pdfutl.goToPdfPage' && Number.isInteger(message.page) &&
+          message.page >= 1 && message.page <= stage.getPageCount()) {
+        stage.goToPage(message.page - 1, { behavior: 'instant' });
+      }
       if (message?.type === 'zoomPdf') {
         switch (message.action) {
           case 'in': stage.zoomIn(); break;
           case 'out': stage.zoomOut(); break;
           case 'actualSize': stage.zoomTo(1); break;
           case 'fitPage': stage.fitPage(); break;
+          case 'custom':
+            if (Number.isFinite(message.percent) && message.percent > 0) stage.zoomTo(clampPdfZoom(message.percent) / 100);
+            break;
         }
       }
       if (message?.type !== 'addComment' && message?.type !== 'highlightSelection') return;
@@ -466,16 +397,22 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
     });
   }, [annotations.busy, annotations.restoring, documents, exportRequest, id]);
 
-  return <main className="viewer" aria-label={name}>
+  return <main className="viewer" aria-label={name} data-clean-reading={cleanReading}>
     {notice && <div className="status" role="status">{notice}</div>}
     {annotations.error && <div className="status" role="alert">{annotations.error}</div>}
     <div className="reading-area">
       <SelectionClipboard />
       <PdfViewPersistence user={user} />
       <PdfSearch ref={search} fullscreen={fullscreen}
-        onToggleComments={toggleComments} onCloseComments={closeComments}
+        onToggleComments={toggleComments} postSearch={postSearch} postStatus={postStatus}
         pageComments={commentsOpen ? <PageComments annotations={annotations} close={closeComments} /> : undefined}>
-        <Stage className="stage" overlay={<PdfAnnotationOverlay annotations={annotations} />}>
+        <Stage className="stage" overlay={<>
+          {!cleanReading && <>
+            <Scrollbar axis="y" autoHide={false} className="pdf-scrollbar" style={{ width: 10, bottom: 'var(--pdf-scrollbar-bottom, 0px)' }} />
+            <Scrollbar axis="x" autoHide={false} className="pdf-scrollbar" style={{ height: 10, right: 'var(--pdf-scrollbar-right, 0px)' }} />
+          </>}
+          <PdfAnnotationOverlay annotations={annotations} />
+        </>}>
           {page => <div className="page-paper" data-pdf-page={page.pageIndex + 1} onPointerDown={() => {
             setFragment(undefined);
             annotations.clearCard();
@@ -492,7 +429,6 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
             width: fragment.rect.width * page.transform.viewScale, height: fragment.rect.height * page.transform.viewScale,
           }} />}
         </div>}</Stage>
-        <PageIndicator ref={pageIndicator} />
       </PdfSearch>
       <PdfOutlineBridge />
     </div>
@@ -506,19 +442,31 @@ function App() {
   }>();
   const [error, setError] = useState('');
   const [fullscreen, setFullscreen] = useState(false);
+  const [cleanReading, setCleanReading] = useState(false);
   const fullscreenRef = useRef(false);
 
   useLayoutEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.isComposing || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
-      const exit = event.key === 'Escape' && fullscreenRef.current;
-      if (!exit && event.key !== 'F11') return;
+      if (event.isComposing || event.key !== 'F11' || event.altKey || event.metaKey) return;
+      const clean = event.ctrlKey && event.shiftKey;
+      if (!clean && (event.ctrlKey || event.shiftKey)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (!event.repeat) bridge.postMessage({ type: exit ? 'exitFullscreen' : 'toggleFullscreen' });
+      if (!event.repeat) bridge.postMessage({ type: clean ? 'toggleCleanReading' : 'toggleFullscreen' });
+    }
+    function onEscape(event: KeyboardEvent) {
+      if (!fullscreenRef.current || event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+          event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) bridge.postMessage({ type: 'exitFullscreen' });
     }
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onEscape);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keydown', onEscape);
+    };
   }, []);
 
   useEffect(() => {
@@ -527,6 +475,10 @@ function App() {
       if (message?.type === 'pdfutl.fullscreen') {
         fullscreenRef.current = message.active;
         setFullscreen(message.active);
+        return;
+      }
+      if (message?.type === 'pdfutl.cleanReading') {
+        setCleanReading(message.active);
         return;
       }
       if (message?.type === 'error') { if (!session) setError(message.message); return; }
@@ -557,6 +509,7 @@ function App() {
     <DocumentGate fallback={opening} error={pdf => failed(messageOf(pdf.error))}
       locked={() => failed('This PDF requires a password.')}>
       <PdfDocument name={session.source.name} user={session.user} highlights={session.highlights} fullscreen={fullscreen}
+        cleanReading={cleanReading}
         commentEdits={session.commentEdits} unrestored={session.unrestored} />
     </DocumentGate>
   </Viewer>;

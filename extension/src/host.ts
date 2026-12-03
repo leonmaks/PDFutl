@@ -25,6 +25,7 @@ function currentUserName(): string {
 interface PdfDocumentView {
   readonly uri: vscode.Uri;
   loaded: boolean;
+  pendingFind?: boolean;
 }
 
 class PdfViewer implements vscode.CustomReadonlyEditorProvider {
@@ -38,8 +39,13 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
   }
 
   sendToActiveView(message: PdfViewCommand): void {
-    const panel = [...this.panels].find(([candidate, view]) => candidate.active && view.loaded)?.[0];
-    if (!panel) return;
+    const active = [...this.panels].find(([candidate]) => candidate.active);
+    if (!active) return;
+    const [panel, view] = active;
+    if (!view.loaded) {
+      if (message.type === 'focusFind') view.pendingFind = true;
+      return;
+    }
     if (message.type !== 'undoAnnotation') panel.reveal(undefined, false);
     void panel.webview.postMessage(message);
   }
@@ -139,7 +145,7 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
   }
 
   resolveCustomEditor(document: vscode.CustomDocument, panel: vscode.WebviewPanel & { pdfutlExplicitOpen?: boolean }): void {
-    const documentView = { uri: document.uri, loaded: false };
+    const documentView: PdfDocumentView = { uri: document.uri, loaded: false };
     this.panels.set(panel, documentView);
     const viewListener = panel.onDidChangeViewState(() => this.deliverFragment());
     const { webview } = panel;
@@ -171,6 +177,10 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
           case 'opened':
             if (revision && !documentView.loaded) {
               documentView.loaded = true;
+              if (documentView.pendingFind) {
+                documentView.pendingFind = false;
+                if (panel.active) void post({ type: 'focusFind' });
+              }
               if (recordOpen) {
                 recordOpen = false;
                 void trackHistoryWrite(this.history.recordOpen(document.uri)).catch(error => console.error('PDF opening history:', error));
@@ -182,6 +192,9 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
           case 'exitFullscreen':
             if (panel.active) await vscode.commands.executeCommand(message.type === 'toggleFullscreen'
               ? 'workbench.action.toggleFullScreen' : 'pdfutl.exitFullscreen');
+            break;
+          case 'toggleCleanReading':
+            if (panel.active) await vscode.commands.executeCommand('pdfutl.toggleCleanReading');
             break;
           case 'annotationSaved': {
             if (!isPdfAnnotationId(message.id)) break;
@@ -253,7 +266,6 @@ export function activate(context: vscode.ExtensionContext): void {
     find: { type: 'focusFind' },
     findNext: { type: 'moveSearch', direction: 1 },
     findPrevious: { type: 'moveSearch', direction: -1 },
-    goToPage: { type: 'focusPageNumber' },
     zoomIn: { type: 'zoomPdf', action: 'in' },
     zoomOut: { type: 'zoomPdf', action: 'out' },
     actualSize: { type: 'zoomPdf', action: 'actualSize' },

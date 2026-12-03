@@ -1,5 +1,5 @@
-.monaco-workbench > div:has(> .pdfutl-fullscreen-webview),
-.pdfutl-fullscreen-webview {
+.monaco-workbench > div:has(> :is(.pdfutl-fullscreen-webview, .pdfutl-clean-reading-webview)),
+:is(.pdfutl-fullscreen-webview, .pdfutl-clean-reading-webview) {
 	position: fixed !important;
 	position-anchor: auto !important;
 	inset: 0 !important;
@@ -10,11 +10,29 @@
 	border-radius: 0 !important;
 }
 
-.pdfutl-fullscreen-webview > iframe.webview {
+:is(.pdfutl-fullscreen-webview, .pdfutl-clean-reading-webview) > iframe.webview {
 	display: block;
 	border-radius: 0 !important;
 }
 
-.monaco-workbench:has(> div > .pdfutl-fullscreen-webview) .part.titlebar {
+.monaco-workbench:not(.nostatusbar) {
+	--pdfutl-fullscreen-status-height: 22px;
+}
+
+.monaco-workbench.floating-panels:not(.nostatusbar) {
+	--pdfutl-fullscreen-status-height: 28px;
+}
+
+.monaco-workbench.floating-panels.modern-ui-compact:not(.nostatusbar) {
+	--pdfutl-fullscreen-status-height: 26px;
+}
+
+.monaco-workbench > div:has(> .pdfutl-fullscreen-webview:not(.pdfutl-clean-reading-webview)),
+.monaco-workbench .pdfutl-fullscreen-webview:not(.pdfutl-clean-reading-webview) {
+	inset-block-end: var(--pdfutl-fullscreen-status-height, 0px) !important;
+	height: auto !important;
+}
+
+.monaco-workbench:has(> div > :is(.pdfutl-fullscreen-webview, .pdfutl-clean-reading-webview)) .part.titlebar {
 	display: none !important;
 }

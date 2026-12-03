@@ -1,0 +1,189 @@
+.monaco-workbench:has(> .pdf-search-window) {
+	box-sizing: border-box;
+	overflow: hidden;
+	background: var(--vscode-editor-background, Canvas);
+	border: 1px solid var(--vscode-editorWidget-border, #454545);
+}
+
+.pdf-search-window {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	background: var(--vscode-editor-background, Canvas);
+	color: var(--vscode-foreground, CanvasText);
+}
+
+.pdf-find-titlebar {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	min-height: 34px;
+	padding-left: 12px;
+	background: var(--vscode-titleBar-activeBackground, var(--vscode-editorGroupHeader-tabsBackground));
+	color: var(--vscode-titleBar-activeForeground, var(--vscode-foreground));
+	-webkit-app-region: drag;
+}
+
+.pdf-find-document {
+	display: flex;
+	gap: 5px;
+	min-width: 0;
+	white-space: nowrap;
+}
+
+.pdf-find-filename {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-weight: 600;
+	-webkit-app-region: no-drag;
+}
+
+.pdf-search-window .pdf-find-close {
+	-webkit-app-region: no-drag;
+	min-width: 35px;
+	min-height: 32px;
+	font-size: 19px;
+}
+
+.pdf-find-body {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+	overflow: auto;
+	padding: 14px;
+}
+
+.pdf-find-form {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) max-content;
+	align-items: center;
+	gap: 6px;
+}
+
+.pdf-find-form > label { grid-column: 1 / -1; }
+.pdf-find-form > input {
+	box-sizing: border-box;
+	min-width: 0;
+	min-height: 29px;
+	padding: 3px 7px;
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 3px;
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	font: inherit;
+}
+.pdf-find-form > input::placeholder { color: var(--vscode-input-placeholderForeground); }
+
+.pdf-find-actions {
+	display: flex;
+	align-items: center;
+	gap: 3px;
+}
+
+.pdf-search-window button {
+	flex: none;
+	min-height: 27px;
+	padding: 2px 6px;
+	border: 1px solid transparent;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	cursor: pointer;
+}
+.pdf-search-window button:hover:enabled { background: var(--vscode-toolbar-hoverBackground); }
+.pdf-search-window button:disabled { color: var(--vscode-disabledForeground); cursor: default; }
+.pdf-search-window :is(button:focus-visible, input:focus-visible) {
+	outline: 1px solid var(--vscode-focusBorder, Highlight);
+	outline-offset: 0;
+}
+.pdf-search-window .pdf-find-count {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+.pdf-find-count[aria-expanded='false'] > :last-child { rotate: -90deg; }
+.pdf-find-previous, .pdf-find-next, .pdf-find-options-toggle { min-width: 25px; }
+.pdf-find-options-toggle[data-active='true'],
+.pdf-find-options-toggle[aria-expanded='true'] { box-shadow: inset 0 0 0 1px var(--vscode-focusBorder); }
+
+.pdf-find-options {
+	grid-column: 1 / -1;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 5px 12px;
+	padding-block: 4px;
+}
+.pdf-find-options[hidden], .pdf-find-results[hidden] { display: none; }
+.pdf-find-options label { display: inline-flex; align-items: center; gap: 5px; }
+
+.pdf-find-status { padding-top: 6px; color: var(--vscode-descriptionForeground); }
+.pdf-find-status:empty { padding: 0; }
+.pdf-find-results {
+	min-height: 0;
+	overflow: auto;
+	scrollbar-gutter: stable;
+	margin: 8px 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.pdf-search-window :is(.pdf-find-body, .pdf-find-results)::-webkit-scrollbar {
+	width: 8px;
+	height: 8px;
+}
+.pdf-search-window :is(.pdf-find-body, .pdf-find-results)::-webkit-scrollbar-button {
+	display: none;
+}
+.pdf-search-window :is(.pdf-find-body, .pdf-find-results)::-webkit-scrollbar-corner,
+.pdf-search-window :is(.pdf-find-body, .pdf-find-results)::-webkit-scrollbar-track {
+	background: transparent;
+}
+.pdf-search-window :is(.pdf-find-body, .pdf-find-results)::-webkit-scrollbar-thumb {
+	background-color: var(--vscode-scrollbarSlider-background, #80808066);
+	background-clip: padding-box;
+	border: 1px solid transparent;
+	border-radius: 999px;
+}
+.pdf-search-window :is(.pdf-find-body, .pdf-find-results)::-webkit-scrollbar-thumb:hover {
+	background-color: var(--vscode-scrollbarSlider-hoverBackground, #80808099);
+}
+.pdf-search-window :is(.pdf-find-body, .pdf-find-results)::-webkit-scrollbar-thumb:active {
+	background-color: var(--vscode-scrollbarSlider-activeBackground, #808080bb);
+}
+
+.pdf-find-results > li {
+	content-visibility: auto;
+	contain-intrinsic-block-size: auto 30px;
+}
+
+.pdf-search-window button.pdf-find-result {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: baseline;
+	gap: 8px;
+	width: 100%;
+	padding: 5px 7px;
+	overflow-wrap: anywhere;
+	text-align: left;
+}
+.pdf-search-window button.pdf-find-result[aria-current='true'] {
+	background: var(--vscode-list-activeSelectionBackground, Highlight);
+	color: var(--vscode-list-activeSelectionForeground, HighlightText);
+}
+.pdf-find-result mark {
+	background: var(--vscode-editor-findMatchHighlightBackground, #d98b3044);
+	color: inherit;
+}
+.pdf-find-page { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 300px) {
+	.pdf-find-form { grid-template-columns: minmax(0, 1fr); }
+	.pdf-find-actions { flex-wrap: wrap; }
+}

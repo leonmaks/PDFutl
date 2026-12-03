@@ -20,6 +20,9 @@ const originalProfileComment = 'Draft from the annotation card';
 const currentUser = userInfo().username;
 const viewerOnly = process.argv.includes('--viewer');
 const menusOnly = process.argv.includes('--menus');
+const searchOnly = process.argv.includes('--search');
+const statusOnly = process.argv.includes('--status') || process.argv.includes('--zoom');
+const scrollbarsOnly = process.argv.includes('--scrollbars');
 const portableArg = process.argv.find(arg => arg.startsWith('--portable='));
 if (portableArg && viewerOnly) throw new Error('Choose either --portable or --viewer');
 const executable = portableArg ? resolve(portableArg.slice('--portable='.length)) : electron;
@@ -45,6 +48,21 @@ try {
   else if (menusOnly) {
     await workbench.locator('.tab').filter({ hasText: basename(files[0]) }).first().click();
     await verifyPdfMenus(workbench, await pdfFrame(workbench, basename(files[0])));
+  } else if (searchOnly) {
+    const tab = workbench.locator('.tab').filter({ hasText: basename(files[0]) }).first();
+    await tab.click();
+    const frame = await pdfFrame(workbench, basename(files[0]));
+    await verifySearchWindow(workbench, frame, tab);
+    await tab.click();
+    const original = await pdfFrame(workbench, basename(files[0]));
+    await verifySearchPanel(original, tab);
+    await verifySearchOptions(original);
+    await closeSearch(original);
+    await verifyFullscreen(original, tab);
+  } else if (statusOnly) {
+    await verifyStatusZoom(workbench);
+  } else if (scrollbarsOnly) {
+    await verifyPdfScrollbars(workbench);
   } else {
     await verifyWithWorkbench(workbench);
     const readingPositions = await setReadingPositions(workbench);
@@ -87,8 +105,6 @@ function launch(args) {
 
 async function verifyWithoutWorkbench(page) {
   await verifyFullscreen(page.mainFrame());
-  await verifyPageIndicator(page.mainFrame());
-  await verifySearchPanel(page.mainFrame());
   await verifyPdf(page.mainFrame());
   await app.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows()[0].webContents.send('pdfutl-test-host', { type: 'exportPdf', requestId: 'viewer-smoke' });
@@ -125,7 +141,7 @@ async function chooseMenubarAction(workbench, menu, label) {
   const button = workbench.locator(`.menubar > .menubar-menu-button[aria-label="${menu}"]`);
   const dropdown = button.locator(':scope > .monaco-menu-container');
   await workbench.locator('.menubar-menu-button.open').waitFor({ state: 'hidden' });
-  await button.locator('.menubar-menu-title').click();
+  await button.press('ArrowDown');
   const action = dropdown.getByText(label, { exact: true });
   await action.waitFor();
   // Code-OSS enables mouse-up actions after the menu opens.
@@ -140,34 +156,39 @@ async function verifyPdfMenus(workbench, frame) {
   const headings = await menuButtons.evaluateAll(buttons => buttons
     .map(button => button.getAttribute('aria-label')).filter(label => label && label !== 'More'));
   assert.deepEqual(headings, ['File', 'Edit', 'View', 'Go', 'Annotations', 'Help']);
+  await verifyEditorToolbar(workbench, frame, files[0]);
 
   const choose = (menu, label) => chooseMenubarAction(workbench, menu, label);
 
-  const input = frame.getByRole('searchbox', { name: 'Find text' });
-  const pin = frame.getByRole('button', { name: 'Pin search panel' });
-  const assertOpenFind = async () => {
+  const assertOpenFind = async popup => {
+    const input = popup.getByRole('searchbox', { name: 'Find text' });
     await input.waitFor();
-    await poll(async () => await pin.getAttribute('aria-pressed') === 'true' &&
-      await input.evaluate(node => node.ownerDocument.activeElement === node), 'Find opens pinned and focuses the input');
+    await poll(async () => await input.evaluate(node => node.ownerDocument.activeElement === node),
+      'Find opens the separate window and focuses the input');
   };
 
   await choose('Edit', 'Find');
-  await assertOpenFind();
+  await assertOpenFind(await awaitSearchWindow(frame));
   await closeSearch(frame);
-  await openPdfTools(frame);
-  await assertOpenFind();
+  const popup = await openPdfTools(frame);
+  const input = popup.getByRole('searchbox', { name: 'Find text' });
+  await assertOpenFind(popup);
   await input.fill('LEDGER');
   await input.press('Enter');
-  await frame.getByText('1 of 3', { exact: true }).waitFor();
+  await popup.getByText('1 of 3', { exact: true }).waitFor();
   await choose('Edit', 'Find Next');
-  await frame.getByText('2 of 3', { exact: true }).waitFor();
+  await popup.getByText('2 of 3', { exact: true }).waitFor();
   await choose('Edit', 'Find Previous');
-  await frame.getByText('1 of 3', { exact: true }).waitFor();
+  await popup.getByText('1 of 3', { exact: true }).waitFor();
   await input.fill('');
-  console.log('Edit > Find and Ctrl+F open and pin the same PDF search, and menu commands navigate its hits');
+  await closeSearch(frame);
+  console.log('Edit > Find and Ctrl+F focus the same PDF search, and menu commands navigate its hits');
 
+  const zoom = pdfZoomControls(workbench).getByRole('textbox', { name: 'Zoom percent' });
+  await zoom.fill('125');
+  await zoom.press('Enter');
+  await poll(async () => await zoom.inputValue() === '125%', 'Set a distinct zoom before checking Actual Size');
   await choose('View', 'Actual Size (100%)');
-  const zoom = frame.getByRole('textbox', { name: 'Zoom percent' });
   await poll(async () => await zoom.inputValue() === '100%', 'PDF actual size from View');
   await choose('View', 'PDF Zoom In');
   await poll(async () => Number.parseInt(await zoom.inputValue(), 10) > 100, 'PDF zoom increases from View');
@@ -177,10 +198,10 @@ async function verifyPdfMenus(workbench, frame) {
   await closeSearch(frame);
 
   await choose('Go', 'Go to Page...');
-  const pageInput = frame.getByRole('textbox', { name: 'Page number' });
+  const pageInput = pdfPageControls(frame).getByRole('textbox', { name: 'Page number' });
   await pageInput.fill('2');
   await pageInput.press('Enter');
-  await frame.getByRole('button', { name: 'Page 2 of 2. Go to page' }).waitFor();
+  await pdfPageControls(frame).getByRole('button', { name: 'Page 2 of 2. Go to page' }).waitFor();
   await jumpToPage(frame, 1);
   await frame.locator('.preview').focus();
   await workbench.keyboard.press('Control+g');
@@ -274,11 +295,13 @@ async function verifyWithWorkbench(workbench) {
   await verifySplitFrame(workbench, 'vertical');
   const leftPdf = await pdfFrame(workbench, basename(files[0]), 0);
   const rightPdf = await pdfFrame(workbench, basename(files[0]), 1);
+  await tabInGroup(workbench, 0, basename(files[0])).click();
   await verifyPageIndicatorPosition(leftPdf);
-  await verifyPageIndicatorPosition(rightPdf);
   await jumpToPage(leftPdf, 1);
+  await tabInGroup(workbench, 1, basename(files[0])).click();
+  await verifyPageIndicatorPosition(rightPdf);
   await jumpToPage(rightPdf, 2);
-  assert.equal(await leftPdf.getByLabel('Current page').textContent(), '1 / 2');
+  assert.equal(await leftPdf.locator('.preview').getAttribute('data-current-page'), '1');
   console.log('Each split PDF displays and navigates with its own page indicator');
   console.log('Split right');
 
@@ -314,8 +337,7 @@ async function verifyWithWorkbench(workbench) {
   await chooseMenubarAction(workbench, 'File', 'Save As...');
   await expectSavedPdf(frame);
   await revealTimelineItem(timeline, versions.filter({ has: workbench.getByText(`v1 · ${currentUser}`, { exact: true }) }));
-  await openPdfTools(frame);
-  await frame.getByRole('button', { name: 'Fit page' }).click();
+  await pdfZoomControls(workbench).getByRole('button', { name: 'Fit page' }).click();
   await closeSearch(frame);
   await addReviewComment(frame, frame.locator('[data-pdf-page="1"]'), 96, revisedComment);
   await frame.locator('.preview').focus();
@@ -356,14 +378,8 @@ async function verifyFullscreen(frame, tab) {
   const preview = frame.locator('.preview');
   const titlebar = page.locator('.monaco-workbench .part.titlebar');
   const titlebarWasVisible = tab && await titlebar.isVisible();
-  const overlay = frame.getByRole('region', { name: 'PDF search and zoom', includeHidden: true });
-  const find = frame.getByRole('searchbox', { name: 'Find text' });
-  const matches = frame.getByRole('list', { name: 'All matches' });
-  const chevron = frame.getByRole('button', { name: 'Search matches' });
   const mode = async active => poll(async () => await preview.getAttribute('data-fullscreen') === String(active), `PDF fullscreen is ${active}`);
   await waitForImage(frame.locator('[data-pdf-page="1"]'));
-  // Keep the pointer out of the preview until there is a deliberate movement.
-  await page.mouse.move(2, 2);
   await (tab ?? preview).focus();
   await page.keyboard.press('F11');
   await mode(true);
@@ -372,65 +388,35 @@ async function verifyFullscreen(frame, tab) {
     const native = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some(window => window.isFullScreen()));
     const box = await preview.boundingBox();
     const [width, height] = await page.evaluate(() => [innerWidth, innerHeight]);
+    const footer = tab ? await page.locator('.part.statusbar').boundingBox() : null;
+    const documentBottom = footer?.y ?? height;
     return native && box && Math.abs(box.x) <= 1 && Math.abs(box.y) <= 1 &&
-      Math.abs(box.width - width) <= 1 && Math.abs(box.height - height) <= 1;
-  }, 'The PDF itself fills the native fullscreen window');
-  await overlay.waitFor({ state: 'hidden' });
-  const view = await preview.boundingBox();
-  await page.mouse.move(view.x + view.width / 2, view.y + view.height / 2);
-  assert.equal(await overlay.getAttribute('data-visible'), 'false', 'Pointer activity does not reveal the toolbar immediately');
-  await overlay.waitFor();
-  await overlay.waitFor({ state: 'hidden' });
-  await page.mouse.down();
-  await page.mouse.up();
-  await overlay.waitFor();
-
-  await findInPdf(frame, 'LEDGER');
-  await frame.getByText('1 of 3', { exact: true }).waitFor();
-  const grip = await frame.getByRole('button', { name: 'Move PDF toolbar' }).boundingBox();
-  const before = await overlay.boundingBox();
-  assert.ok(before.width <= 620 && before.width < view.width, 'The fullscreen toolbar has a compact width');
-  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
-  await page.mouse.down();
-  const dx = 94;
-  const dy = Math.round(view.height - before.y - before.height - 26);
-  await page.mouse.move(grip.x + grip.width / 2 + dx, grip.y + grip.height / 2 + dy, { steps: 8 });
-  await page.mouse.up();
-  const moved = await overlay.boundingBox();
-  assert.ok(Math.abs(moved.x - before.x - dx) <= 2 && Math.abs(moved.y - before.y - dy) <= 2,
-    'The toolbar follows the grip');
-
-  await chevron.click();
-  await matches.waitFor();
-  const list = await matches.boundingBox();
-  assert.ok(list.y + list.height < moved.y && list.y >= view.y, 'Matches open above a toolbar moved near the bottom');
-  await matches.getByRole('button').last().click();
-  await frame.getByText('3 of 3', { exact: true }).waitFor();
-  await verifyUncoveredMatch(frame);
-  await frame.getByRole('button', { name: 'Search options' }).click();
-  await frame.getByRole('checkbox', { name: 'Match case' }).check();
-  await frame.getByRole('checkbox', { name: 'Match case' }).uncheck();
-  await frame.getByRole('button', { name: 'Zoom in' }).click();
-  await frame.getByRole('button', { name: 'Fit page' }).click();
-  await frame.getByRole('button', { name: 'Page comments', exact: true }).click();
-  await frame.getByRole('region', { name: 'Comments on current page' }).waitFor();
-  await closePageComments(frame);
-  await jumpToPage(frame, 1);
-
+      Math.abs(box.width - width) <= 1 && Math.abs(box.height - documentBottom) <= 1;
+  }, 'The PDF reaches the status bar in native fullscreen');
+  if (tab) {
+    await pdfZoomControls(page).getByRole('button', { name: 'Fit page' }).click();
+    await preview.focus();
+    await page.keyboard.press('Control+Shift+F11');
+    await frame.locator('.viewer[data-clean-reading="true"]').waitFor();
+    const popup = await findInPdf(frame, 'LEDGER');
+    await popup.getByText(/^[123] of 3$/).waitFor();
+    assert.equal(await frame.locator('.viewer').getAttribute('data-clean-reading'), 'true');
+    await mode(true);
+    await closeSearch(frame);
+    await preview.focus();
+    await page.keyboard.press('Control+Shift+F11');
+    await frame.locator('.viewer[data-clean-reading="false"]').waitFor();
+  }
   await preview.focus();
   await page.keyboard.press('Escape');
   await mode(false);
   if (titlebarWasVisible) await titlebar.waitFor();
-  assert.equal(await find.inputValue(), 'LEDGER', 'Exiting fullscreen keeps the search query');
   await preview.focus();
   await page.keyboard.press('F11');
   await mode(true);
   await page.keyboard.press('F11');
   await mode(false);
-  await find.fill('');
-  await closeSearch(frame);
-  assert.equal(await frame.getByRole('button', { name: 'Move PDF toolbar' }).count(), 0);
-  console.log('F11 PDF fullscreen supports both exits, mouse reveal, toolbar dragging and the complete PDF controls');
+  console.log('F11 fills the native window and Escape returns to the editor');
 }
 
 async function verifyAnnotationUndo(workbench) {
@@ -465,7 +451,6 @@ async function verifyAnnotationUndo(workbench) {
     const page = frame.locator('[data-pdf-page="1"]');
     const card = frame.getByRole('region', { name: 'Comment card' });
     await selectReviewText(frame, page, 44);
-    await frame.locator('.search-overlay[data-visible="true"]').waitFor();
     await frame.getByRole('button', { name: 'Highlight blue' }).click();
     const timeline = await openTimeline(workbench);
     const event = label => timeline.getByRole('treeitem').filter({ has: workbench.getByText(label, { exact: true }) });
@@ -790,7 +775,7 @@ async function verifyAnnotationEvents(workbench, frame, timeline) {
   const second = comments.filter({ hasText: revisedComment });
   await closeSearch(frame);
   await findInPdf(frame, 'Third LEDGER detail');
-  await frame.getByLabel('Current page').filter({ hasText: '2 / 2' }).waitFor();
+  await frame.locator('.preview[data-current-page="2"]').waitFor();
   await closeSearch(frame);
   await selectReviewText(frame, frame.locator('[data-pdf-page="2"]'), 44);
   await frame.getByRole('button', { name: 'Highlight yellow', exact: true }).click();
@@ -805,8 +790,7 @@ async function verifyAnnotationEvents(workbench, frame, timeline) {
   await second.click();
   const secondPosition = await verifyVisibleFragment(frame, 1, firstPosition);
   assert.ok(secondPosition > firstPosition + 25, 'Comments on the same page point to different lines');
-  await openPdfTools(frame);
-  await frame.getByRole('button', { name: 'Page comments', exact: true }).click();
+  await openPageComments(frame);
   const entries = frame.getByRole('list', { name: 'Page comments' });
   await entries.getByText('Verified review comment', { exact: true }).waitFor();
   await entries.getByText(revisedComment, { exact: true }).waitFor();
@@ -880,7 +864,7 @@ async function verifyVisibleFragment(frame, pageNumber, previousPosition) {
   await marker.waitFor();
   let position;
   await poll(async () => {
-    if ((await frame.getByLabel('Current page').textContent()).trim() !== pageNumber + ' / 2') return false;
+    if (await frame.locator('.preview').getAttribute('data-current-page') !== String(pageNumber)) return false;
     position = await marker.evaluate(element => {
       const box = element.getBoundingClientRect();
       const stage = element.closest('.stage').getBoundingClientRect();
@@ -907,7 +891,7 @@ async function verifyOutline(workbench) {
   assert.equal(Number(await detail.getAttribute('aria-level')), Number(await section.getAttribute('aria-level')) + 1);
   const frame = await pdfFrame(workbench, basename(files[0]));
   await detail.click();
-  await poll(async () => (await frame.getByLabel('Current page').textContent()).trim() === '2 / 2', 'Outline navigates to a named destination');
+  await frame.locator('.preview[data-current-page="2"]').waitFor();
   await waitForImage(frame.locator('[data-pdf-page="2"]'));
   await workbench.mouse.move(350, 10);
   await workbench.screenshot({ path: join(run, 'outline.png') });
@@ -917,7 +901,7 @@ async function verifyOutline(workbench) {
   assert.equal(await detail.count(), 0);
   await tab(basename(files[0])).click();
   await section.click();
-  await poll(async () => (await frame.getByLabel('Current page').textContent()).trim() === '1 / 2', 'Outline uses the restored PDF tab after switching');
+  await frame.locator('.preview[data-current-page="1"]').waitFor();
   await header.click();
   console.log('Native PDF Outline follows tabs, preserves nested bookmarks, and opens direct and named destinations');
 }
@@ -1117,18 +1101,18 @@ function tabInGroup(workbench, group, name) {
 }
 
 async function setReadingPosition(workbench, group, name, page, zoom, scrollX, scrollY) {
+  await tabInGroup(workbench, group, name).click();
   const frame = await pdfFrame(workbench, name, group);
   await closeSearch(frame);
   await closePageComments(frame);
-  await openPdfTools(frame);
   await verifyPdfToolLayout(frame);
-  const zoomField = frame.getByRole('textbox', { name: 'Zoom percent' });
+  const zoomField = pdfZoomControls(workbench).getByRole('textbox', { name: 'Zoom percent' });
   await zoomField.fill(String(zoom));
   await zoomField.press('Enter');
 
   if (name !== basename(files[1])) {
-    await findInPdf(frame, page === 2 ? 'Third LEDGER detail' : 'LEDGER annual review');
-    await frame.getByText('1 of 1', { exact: true }).waitFor();
+    const popup = await findInPdf(frame, page === 2 ? 'Third LEDGER detail' : 'LEDGER annual review');
+    await popup.getByText('1 of 1', { exact: true }).waitFor();
     await poll(async () => (await readingPosition(frame))?.page === page, `Search jumps to page ${page}`);
   }
   await closeSearch(frame);
@@ -1146,13 +1130,14 @@ async function setReadingPosition(workbench, group, name, page, zoom, scrollX, s
 
 function readingPosition(frame) {
   return frame.evaluate(() => {
-    const page = Number(document.querySelector('.page-indicator')?.dataset.currentPage ?? 1);
+    const preview = document.querySelector('.preview');
+    const page = Number(preview?.dataset.currentPage ?? 1);
     const view = document.querySelector('.stage');
     const paper = view?.querySelector(`[data-pdf-page="${page}"]`);
     if (!paper) return null;
     const bounds = paper.getBoundingClientRect();
     const stage = view.getBoundingClientRect();
-    return { page, zoom: document.querySelector('.zoom-value').value, x: bounds.x - stage.x, y: bounds.y - stage.y };
+    return { page, zoom: `${preview.dataset.zoomPercent}%`, x: bounds.x - stage.x, y: bounds.y - stage.y };
   });
 }
 
@@ -1259,25 +1244,19 @@ async function pdfFrame(page, name, group) {
   return active;
 }
 
+
+
 async function closeSearch(frame) {
-  const overlay = frame.locator('.search-overlay');
-  if (await overlay.getAttribute('data-visible') === 'true') {
-    const pin = frame.getByRole('button', { name: 'Pin search panel' });
-    if (await pin.getAttribute('aria-pressed') === 'true') {
-      await pin.click();
-      await poll(async () => await pin.getAttribute('aria-pressed') === 'false', 'Search panel is unpinned');
-    }
-    const box = await frame.locator('.preview').boundingBox();
-    assert.ok(box);
-    await frame.page().mouse.move(box.x + 4, box.y + box.height - 8);
-  }
-  await overlay.waitFor({ state: 'hidden' });
+  const popup = await findSearchWindow(frame);
+  if (!popup) return;
+  await popup.getByRole('button', { name: 'Close search' }).click();
+  await poll(() => popup.isClosed(), 'The standalone search window closes');
 }
 
 async function openPdfTools(frame) {
   await frame.locator('.preview').focus();
   await frame.page().keyboard.press('Control+f');
-  await frame.getByRole('searchbox', { name: 'Find text' }).waitFor();
+  return awaitSearchWindow(frame);
 }
 
 async function openPageComments(frame) {
@@ -1296,19 +1275,19 @@ async function closePageComments(frame) {
 }
 
 async function findInPdf(frame, text) {
-  await openPdfTools(frame);
-  const field = frame.getByRole('searchbox', { name: 'Find text' });
+  const popup = await openPdfTools(frame);
+  const field = popup.getByRole('searchbox', { name: 'Find text' });
   if (await field.inputValue() === text) await field.fill('');
   await field.fill(text);
   await field.press('Enter');
+  return popup;
 }
 
 async function verifySinglePageSearch(frame) {
-  assert.equal(await frame.getByRole('form', { name: 'Current page' }).count(), 0);
-  await findInPdf(frame, 'LEDGER');
-  await frame.getByText('1 of 1', { exact: true }).waitFor();
-  await frame.getByRole('button', { name: 'Search matches' }).click();
-  const matches = frame.getByRole('list', { name: 'All matches' });
+  assert.equal(await pdfPageControls(frame).isVisible(), false, 'Single-page PDFs have no status-bar counter');
+  const popup = await findInPdf(frame, 'LEDGER');
+  await popup.getByText('1 of 1', { exact: true }).waitFor();
+  const matches = popup.getByRole('list', { name: 'All matches' });
   await matches.getByRole('button').waitFor();
   assert.equal(await matches.getByText('Page 1', { exact: true }).count(), 0);
   await closeSearch(frame);
@@ -1316,10 +1295,12 @@ async function verifySinglePageSearch(frame) {
 
 async function verifyIndependentZoom(workbench, frame) {
   const measureWorkbench = () => workbench.evaluate(() => devicePixelRatio);
-  const measurePdf = () => frame.evaluate(() => {
+  const field = pdfZoomControls(workbench).getByRole('textbox', { name: 'Zoom percent' });
+  const measureWidth = () => frame.evaluate(() => {
     const page = document.querySelector('.page-paper').getBoundingClientRect();
-    return { width: page.width * devicePixelRatio, zoom: document.querySelector('.zoom-value').value };
+    return page.width * devicePixelRatio;
   });
+  const measurePdf = async () => ({ width: await measureWidth(), zoom: await field.inputValue() });
   const wheel = async (target, delta) => {
     await target.hover();
     await workbench.keyboard.down('Control');
@@ -1329,8 +1310,6 @@ async function verifyIndependentZoom(workbench, frame) {
       await workbench.keyboard.up('Control');
     }
   };
-  await openPdfTools(frame);
-  const field = frame.getByRole('textbox', { name: 'Zoom percent' });
   await field.fill('100');
   await field.press('Enter');
   await poll(async () => (await measurePdf()).zoom === '100%', 'Set a fixed PDF zoom');
@@ -1349,35 +1328,37 @@ async function verifyIndependentZoom(workbench, frame) {
   assert.equal(await measureWorkbench(), enlargedScale);
   await wheel(header, 120);
   await poll(async () => await measureWorkbench() === baseScale, 'Ctrl+wheel zooms the interface back out');
-  await frame.getByRole('button', { name: 'Fit page' }).click();
+  await pdfZoomControls(workbench).getByRole('button', { name: 'Fit page' }).click();
   await closeSearch(frame);
   console.log('Ctrl+wheel scales the workbench and the PDF preview independently');
 }
 
 async function verifyPageIndicatorPosition(frame) {
-  const indicator = frame.getByRole('form', { name: 'Current page' });
+  const indicator = pdfPageControls(frame);
   await indicator.waitFor();
-  const offsets = await indicator.evaluate(node => {
-    const bounds = node.getBoundingClientRect();
-    const preview = node.closest('.preview').getBoundingClientRect();
-    return [preview.right - bounds.right, preview.bottom - bounds.bottom];
-  });
-  assert.deepEqual(offsets, [8, 8], 'The page counter stays in the bottom-right corner of its preview');
+  assert.equal(await frame.locator('.page-indicator').count(), 0);
+  const [counter, zoom] = await Promise.all([indicator.boundingBox(), pdfZoomControls(frame.page()).boundingBox()]);
+  assert.ok(counter && zoom && counter.x + counter.width <= zoom.x && Math.abs(counter.y - zoom.y) <= 1);
+}
+
+function pdfPageControls(frame) {
+  return frame.page().locator('.part.statusbar .pdfutl-status-page');
 }
 
 async function jumpToPage(frame, target) {
-  const indicator = frame.getByRole('form', { name: 'Current page' });
+  await frame.locator('.preview').focus();
+  const indicator = pdfPageControls(frame);
   await indicator.getByRole('button', { name: /Go to page$/ }).click();
   const field = indicator.getByRole('textbox', { name: 'Page number' });
   await field.fill(String(target));
   await field.press('Enter');
   await indicator.getByRole('button', { name: `Page ${target} of 2. Go to page` }).waitFor();
+  await frame.locator(`.preview[data-current-page="${target}"]`).waitFor();
 }
 
 async function verifyPageIndicator(frame) {
   await verifyPageIndicatorPosition(frame);
-  const indicator = frame.getByRole('form', { name: 'Current page' });
-  assert.equal(await frame.getByRole('toolbar', { name: 'PDF tools' }).getByLabel('Current page').count(), 0);
+  const indicator = pdfPageControls(frame);
   const stage = frame.locator('.stage');
   const originalBounds = await stage.boundingBox();
   await jumpToPage(frame, 2);
@@ -1402,7 +1383,7 @@ async function verifyPageIndicator(frame) {
   for (const invalid of ['0', '3', '1.5']) {
     await field.fill(invalid);
     await field.press('Enter');
-    await indicator.getByRole('alert').waitFor();
+    await frame.page().locator('.pdfutl-status-page-error[role="alert"]').waitFor();
     assert.equal(await field.getAttribute('aria-invalid'), 'true');
     await assertPageUnchanged();
   }
@@ -1412,46 +1393,14 @@ async function verifyPageIndicator(frame) {
   await jumpToPage(frame, 1);
   assert.equal((await readingPosition(frame)).zoom, pageTwoPosition.zoom);
   await verifyPageIndicatorPosition(frame);
-  console.log('Page counter overlays the preview, jumps on Enter, validates the page number and cancels with Escape');
+  console.log('Status-bar page counter jumps on Enter, validates the page number and cancels with Escape');
 }
 
 async function verifySearchPanel(frame, nativeTab) {
-  const page = frame.page();
-  const overlay = frame.locator('.search-overlay');
+  const workbench = frame.page();
   const preview = frame.locator('.preview');
   const stage = frame.locator('.stage');
-  const pin = frame.getByRole('button', { name: 'Pin search panel' });
-  const field = frame.getByRole('searchbox', { name: 'Find text' });
-  const moveInside = async (target, x, y) => {
-    const box = await target.boundingBox();
-    assert.ok(box);
-    await page.mouse.move(box.x + box.width * x, box.y + box.height * y);
-  };
-  const stageState = () => stage.evaluate(node => ({
-    ...node.getBoundingClientRect().toJSON(),
-    scrollLeft: node.scrollLeft,
-    scrollTop: node.scrollTop,
-  }));
-  await closeSearch(frame);
-  await moveInside(preview, 0.5, 0.5);
-  await overlay.waitFor();
-  await overlay.waitFor({ state: 'hidden' });
-  const originalStage = await stageState();
-  await moveInside(preview, 0.75, 0.75);
-  assert.equal(await overlay.getAttribute('data-visible'), 'false', 'Mouse movement over the PDF reveals search after a delay');
-  await overlay.waitFor();
-  await moveInside(overlay, 0.5, 0.5);
-  assert.equal(await pin.getAttribute('aria-pressed'), 'false');
-  assert.ok(!await field.evaluate(node => document.activeElement === node), 'Mouse movement leaves keyboard focus alone');
-  const geometry = await overlay.evaluate(node => ({
-    edges: [node.offsetLeft, node.offsetTop, node.parentElement.clientWidth - node.offsetLeft - node.offsetWidth],
-    radius: getComputedStyle(node).borderTopLeftRadius,
-  }));
-  assert.deepEqual(geometry, { edges: [4, 4, 4], radius: '999px' });
-  assert.deepEqual(await stageState(), originalStage, 'The overlay preserves the PDF viewport and scroll position');
-  await verifyPdfToolLayout(frame);
-  assert.equal(await frame.getByRole('toolbar', { name: 'PDF tools' }).count(), 0);
-  assert.equal(await overlay.locator('[title="Hide panel"]').count(), 0);
+  assert.equal(await frame.getByRole('searchbox', { name: 'Find text' }).count(), 0);
   const background = await stage.evaluate(node => {
     const style = getComputedStyle(node);
     const tabColor = style.getPropertyValue('--vscode-tab-inactiveBackground').trim();
@@ -1462,91 +1411,299 @@ async function verifySearchPanel(frame, nativeTab) {
     probe.remove();
     return { actual: style.backgroundColor, expected, tabColor };
   });
-  if (nativeTab) assert.ok(background.tabColor, 'Code-OSS supplies the inactive tab color');
+  assert.ok(background.tabColor, 'Code-OSS supplies the inactive tab color');
   assert.equal(background.actual, background.expected, 'The preview background matches the inactive tab color');
-  await moveInside(preview, 0.5, 0.5);
-  assert.equal(await overlay.getAttribute('data-visible'), 'true', 'Search waits before hiding');
-  await overlay.waitFor({ state: 'hidden' });
-  await moveInside(preview, 0.65, 0.65);
-  await overlay.waitFor();
-  await pin.click();
-  await moveInside(preview, 0.5, 0.5);
-  await new Promise(resolve => setTimeout(resolve, 525));
-  assert.equal(await overlay.getAttribute('data-visible'), 'true', 'The Pin button keeps the overlay open');
-  await closeSearch(frame);
-
-  async function assertPinnedAndFocused() {
-    await overlay.waitFor();
-    await poll(async () => await pin.getAttribute('aria-pressed') === 'true' &&
-      await field.evaluate(node => document.activeElement === node), 'Search is pinned and the input has focus');
-  }
-
-  await preview.focus();
-  await page.keyboard.press('Control+f');
-  await assertPinnedAndFocused();
-  await stage.click();
-  await new Promise(resolve => setTimeout(resolve, 525));
-  assert.equal(await overlay.getAttribute('data-visible'), 'true', 'Pinned search survives pointer and focus leaving');
-  await pin.click();
-  assert.equal(await pin.getAttribute('aria-pressed'), 'false');
-  await stage.hover();
-  await overlay.waitFor({ state: 'hidden' });
-
-  const cdp = await page.context().newCDPSession(page);
-  async function russianFind() {
-    const key = { modifiers: 2, code: 'KeyF', key: 'а', windowsVirtualKeyCode: 0 };
-    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key });
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
-    await assertPinnedAndFocused();
-    await closeSearch(frame);
+  const cdp = await workbench.context().newCDPSession(workbench);
+  async function pressRussian(code, key, modifiers) {
+    const event = { modifiers, code, key, windowsVirtualKeyCode: 0 };
+    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
   }
   try {
-    await preview.focus();
-    await russianFind();
-    if (nativeTab) {
-      await nativeTab.focus();
-      await page.keyboard.press('Control+f');
-      await assertPinnedAndFocused();
-      await closeSearch(frame);
-      await nativeTab.focus();
-      await russianFind();
-    }
-    const comments = frame.getByRole('region', { name: 'Comments on current page' });
-    for (const focus of nativeTab ? [preview, nativeTab] : [preview]) {
+    for (const focus of [preview, nativeTab]) {
       await focus.focus();
-      await page.keyboard.press('Control+Shift+m');
+      await pressRussian('KeyF', 'а', 2);
+      const popup = await awaitSearchWindow(frame);
+      const field = popup.getByRole('searchbox', { name: 'Find text' });
+      await poll(async () => await field.evaluate(node => document.activeElement === node), 'The search window has keyboard focus');
+      await closeSearch(frame);
+      await focus.focus();
+      await workbench.keyboard.press('Control+Shift+m');
+      const comments = frame.getByRole('region', { name: 'Comments on current page' });
       await comments.waitFor();
       await focus.focus();
-      const key = { modifiers: 10, code: 'KeyM', key: 'Ь', windowsVirtualKeyCode: 0 };
-      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key });
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
+      await pressRussian('KeyM', 'Ь', 10);
       await comments.waitFor({ state: 'hidden' });
     }
   } finally {
     await cdp.detach();
   }
-  console.log('Mouse movement anywhere in the PDF reveals the toolbar after a delay; Ctrl+F and Ctrl+Shift+M work in English and Russian');
+  console.log('Ctrl+F and Ctrl+Shift+M work in both keyboard layouts');
 }
 
 async function verifyPdfToolLayout(frame) {
-  const layout = await frame.locator('.search-overlay').evaluate(bar => {
-    const bounds = bar.getBoundingClientRect();
-    const controls = [...bar.querySelectorAll('button, input')].map(node => node.getBoundingClientRect()).filter(rect => rect.width);
+  assert.equal(await frame.locator('.pdf-editor-toolbar, .page-indicator').count(), 0);
+  await frame.page().locator('.part.statusbar').getByRole('button', { name: 'Choose editor mode' }).waitFor();
+  const layout = await pdfZoomControls(frame.page()).evaluate(bar => {
+    const controls = [...bar.querySelectorAll('button, input')];
     return {
-      contained: controls.every(rect => rect.left >= bounds.left && rect.right <= bounds.right && rect.top >= bounds.top && rect.bottom <= bounds.bottom),
-      fieldRatio: bar.querySelector('.search-field').getBoundingClientRect().width / bounds.width,
-      zoomInside: !!bar.querySelector('.zoom-value'),
+      bounds: controls.map(node => node.getBoundingClientRect().toJSON()),
+      labels: controls.map(node => node.getAttribute('aria-label')),
     };
   });
-  assert.ok(layout.contained && layout.zoomInside, 'Search and zoom controls fit in the same panel');
-  assert.ok(layout.fieldRatio <= 0.55, 'The search field is compact');
+  assert.equal(layout.labels.join(', '), 'Zoom out, Zoom percent, Zoom in, Fit page');
+  assert.ok(layout.bounds.every((rect, index) => !index || rect.left >= layout.bounds[index - 1].right));
+}
+
+function pdfZoomControls(workbench) {
+  return workbench.locator('.part.statusbar').getByRole('group', { name: 'PDF zoom', exact: true });
+}
+
+async function verifyPdfScrollbars(workbench) {
+  const tab = file => workbench.locator('.tab').filter({ hasText: basename(file) }).first();
+  await tab(files[0]).click();
+  const frame = await pdfFrame(workbench, basename(files[0]));
+  await waitForImage(frame.locator('[data-pdf-page="1"]'));
+  const vertical = frame.locator('[role="scrollbar"][aria-orientation="vertical"]');
+  await vertical.waitFor();
+  const thumb = await vertical.locator('[data-embedpdf-scrollbar-thumb]').boundingBox();
+  const track = await vertical.boundingBox();
+  assert.ok(thumb && track && thumb.height < track.height);
+  const mouse = workbench.mouse;
+  await mouse.move(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2);
+  await mouse.down();
+  await mouse.move(thumb.x + thumb.width / 2, track.y + track.height - 2, { steps: 8 });
+  await mouse.up();
+  await poll(async () => Number(await vertical.getAttribute('aria-valuenow')) > 0, 'Dragging the PDF scrollbar scrolls the stage');
+
+  await frame.locator('.preview').focus();
+  await workbench.keyboard.press('Control+Shift+F11');
+  await frame.locator('.viewer[data-clean-reading="true"]').waitFor();
+  await vertical.waitFor({ state: 'hidden' });
+  await workbench.keyboard.press('Control+Shift+F11');
+  await vertical.waitFor();
+
+  await tab(files[1]).click();
+  const singlePage = await pdfFrame(workbench, basename(files[1]));
+  await waitForImage(singlePage.locator('[data-pdf-page="1"]'));
+  const zoom = pdfZoomControls(workbench);
+  await zoom.getByRole('button', { name: 'Fit page' }).click();
+  const scrollbars = singlePage.getByRole('scrollbar');
+  await scrollbars.first().waitFor({ state: 'hidden' });
+  const percent = zoom.getByRole('textbox', { name: 'Zoom percent' });
+  await percent.fill('300');
+  await percent.press('Enter');
+  await singlePage.locator('[aria-orientation="horizontal"][role="scrollbar"]').waitFor();
+  await singlePage.locator('[aria-orientation="vertical"][role="scrollbar"]').waitFor();
+  console.log('The PDF scrollbar is draggable and each axis appears only when the page overflows');
+}
+
+async function verifyStatusZoom(workbench) {
+  const name = basename(files[0]);
+  const tab = workbench.locator('.tab').filter({ hasText: name }).first();
+  await tab.click();
+  const frame = await pdfFrame(workbench, name);
+  await waitForImage(frame.locator('[data-pdf-page="1"]'));
+  await verifyPdfToolLayout(frame);
+  await verifyEditorToolbar(workbench, frame, files[0]);
+  await verifyPageIndicator(frame);
+  await chooseMenubarAction(workbench, 'Go', 'Go to Page...');
+  const pageInput = pdfPageControls(frame).getByRole('textbox', { name: 'Page number' });
+  await pageInput.waitFor();
+  await pageInput.press('Escape');
+  await frame.locator('.preview').focus();
+  await workbench.keyboard.press('Control+g');
+  await pageInput.waitFor();
+  await pageInput.press('Escape');
+  const zoom = pdfZoomControls(workbench);
+  const value = zoom.getByRole('textbox', { name: 'Zoom percent' });
+  const bell = workbench.locator('.part.statusbar [id="status.notifications"]');
+  const bellPosition = await bell.boundingBox();
+  const zoomPosition = await zoom.boundingBox();
+  assert.ok(bellPosition && zoomPosition && zoomPosition.x + zoomPosition.width <= bellPosition.x);
+  assert.equal(await bell.evaluate(item => [...item.parentElement.children].filter(entry => entry.getBoundingClientRect().width)
+    .sort((left, right) => right.getBoundingClientRect().right - left.getBoundingClientRect().right)[0] === item), true);
+
+  async function setZoom(percent) {
+    await value.fill(String(percent));
+    await value.press('Enter');
+    await poll(async () => await value.inputValue() === `${percent}%`, `Status bar applies ${percent}% zoom`);
+  }
+  await setZoom(125);
+  await zoom.getByRole('button', { name: 'Zoom out' }).click();
+  await poll(async () => Number.parseInt(await value.inputValue(), 10) < 125, 'Status bar zooms out');
+  await zoom.getByRole('button', { name: 'Zoom in' }).click();
+  await poll(async () => Number.parseInt(await value.inputValue(), 10) >= 125, 'Status bar zooms in');
+  await zoom.getByRole('button', { name: 'Fit page' }).click();
+  await poll(async () => Number.parseInt(await value.inputValue(), 10) !== 125, 'Fit Page updates the status bar');
+  await verifyIndependentZoom(workbench, frame);
+  await setZoom(125);
+  await splitTab(tab, workbench, 'Right');
+  const rightTab = tabInGroup(workbench, 1, name);
+  await rightTab.click();
+  const right = await pdfFrame(workbench, name, 1);
+  await waitForImage(right.locator('[data-pdf-page="1"]'));
+  await setZoom(175);
+  await jumpToPage(right, 2);
+  const leftTab = tabInGroup(workbench, 0, name);
+  await leftTab.click();
+  await poll(async () => await value.inputValue() === '125%', 'Left PDF retains its own zoom');
+  await pdfPageControls(frame).getByRole('button', { name: 'Page 1 of 2. Go to page' }).waitFor();
+  await rightTab.click();
+  await poll(async () => await value.inputValue() === '175%', 'Status bar follows the active split');
+  await pdfPageControls(right).getByRole('button', { name: 'Page 2 of 2. Go to page' }).waitFor();
+  await verifyFullscreen(await pdfFrame(workbench, name, 1), rightTab);
+
+  const mode = workbench.locator('.part.statusbar').getByRole('button', { name: 'Choose editor mode' });
+  const menu = workbench.locator('.context-view .monaco-menu');
+  await mode.click();
+  await menu.getByText('Text Editor', { exact: true }).click();
+  await zoom.waitFor({ state: 'hidden' });
+  assert.equal(await pdfPageControls(right).isVisible(), false);
+  await mode.click();
+  await menu.getByText(/^PDF Viewer/).click();
+  await zoom.waitFor();
+  console.log('Editor mode, page number and zoom follow the active PDF in the status bar');
+}
+
+
+
+async function findSearchWindow(frame) {
+  for (const candidate of app.windows()) {
+    if (candidate !== frame.page() && !candidate.isClosed() && await candidate.locator('.pdf-search-window').count()) {
+      return candidate;
+    }
+  }
+}
+
+async function awaitSearchWindow(frame) {
+  let popup;
+  await poll(async () => Boolean(popup = await findSearchWindow(frame)), 'The standalone search window is open');
+  await popup.getByRole('searchbox', { name: 'Find text' }).waitFor();
+  return popup;
+}
+
+async function verifySearchWindow(workbench, frame, tab) {
+  const stage = frame.locator('.preview');
+  await waitForImage(frame.locator('[data-pdf-page="1"]'));
+  assert.equal(await frame.getByRole('button', { name: 'Search PDF', exact: true }).count(), 0);
+  assert.equal(await frame.getByRole('searchbox', { name: 'Find text' }).count(), 0);
+  const owner = await app.browserWindow(workbench);
+  await stage.focus();
+  await workbench.keyboard.press('Control+f');
+  const popup = await awaitSearchWindow(frame);
+  const window = await app.browserWindow(popup);
+  const field = popup.getByRole('searchbox', { name: 'Find text' });
+  const results = popup.getByRole('list', { name: 'All matches' });
+  const rows = results.getByRole('button');
+  await poll(async () => await field.evaluate(node => document.activeElement === node), 'The opened search field has focus');
+  assert.equal(await popup.title(), `Find in ${basename(files[0])}`);
+  assert.equal(await popup.locator('.pdf-find-filename').getAttribute('title'), files[0]);
+  assert.deepEqual(await window.evaluate(native => [native.isAlwaysOnTop(), native.isModal(), native.isResizable()]), [false, false, true]);
+  const initialBounds = await window.evaluate(native => native.getBounds());
+  await window.evaluate((native, bounds) => native.setBounds({
+    x: bounds.x + 30, y: bounds.y + 24, width: bounds.width + 70, height: bounds.height + 35,
+  }), initialBounds);
+  await poll(async () => {
+    const bounds = await window.evaluate(native => native.getBounds());
+    return bounds.x === initialBounds.x + 30 && bounds.width === initialBounds.width + 70;
+  }, 'The floating window can be moved and resized');
+  await field.fill('LEDGER');
+  await popup.getByText('1 of 3', { exact: true }).waitFor();
+  await popup.screenshot({ path: join(run, 'find-window.png') });
+  const expandedBounds = await window.evaluate(native => native.getBounds());
+  await window.evaluate((native, height) => native.setBounds({ height }), 168);
+  await poll(() => results.evaluate(list => list.scrollHeight > list.clientHeight), 'Results scroll after shrinking the window');
+  const scrollbar = await results.evaluate(list => {
+    const rail = getComputedStyle(list, '::-webkit-scrollbar');
+    const track = getComputedStyle(list, '::-webkit-scrollbar-track');
+    const thumb = getComputedStyle(list, '::-webkit-scrollbar-thumb');
+    const probe = list.firstElementChild;
+    const originalColor = probe.style.backgroundColor;
+    probe.style.backgroundColor = 'var(--vscode-scrollbarSlider-background, #80808066)';
+    const themeColor = getComputedStyle(probe).backgroundColor;
+    probe.style.backgroundColor = originalColor;
+    return { width: rail.width, track: track.backgroundColor, radius: thumb.borderTopLeftRadius,
+      thumb: thumb.backgroundColor, themeColor };
+  });
+  assert.deepEqual(scrollbar, { width: '8px', track: 'rgba(0, 0, 0, 0)', radius: '999px',
+    thumb: scrollbar.themeColor, themeColor: scrollbar.themeColor });
+  assert.equal(await window.evaluate(native => native.getBackgroundColor()), '#242424', 'Native resize uses the Darcula background');
+  await popup.screenshot({ path: join(run, 'find-window-scrollbar.png') });
+  await window.evaluate((native, bounds) => native.setBounds(bounds), expandedBounds);
+  await field.press('Enter');
+  await popup.getByRole('button', { name: 'Next match' }).click();
+  await popup.getByText('2 of 3', { exact: true }).waitFor();
+  await rows.last().click();
+  await popup.getByText('3 of 3', { exact: true }).waitFor();
+  await frame.locator('.preview[data-current-page="2"]').waitFor();
+  assert.equal(await rows.last().getAttribute('aria-current'), 'true');
+  const optionsButton = popup.getByRole('button', { name: 'Search options' });
+  const caseOption = popup.getByRole('checkbox', { name: 'Match case' });
+  await optionsButton.click();
+  await caseOption.check();
+  await popup.getByText('1 of 3', { exact: true }).waitFor();
+  await caseOption.uncheck();
+  await poll(async () => await optionsButton.getAttribute('data-active') === 'false', 'The test restores the default case filter');
+  await field.press('Escape');
+  await popup.getByRole('group', { name: 'Search options' }).waitFor({ state: 'hidden' });
+  await field.press('Escape');
+  await results.waitFor({ state: 'hidden' });
+
+  await owner.evaluate(native => native.focus());
+  await poll(async () => await owner.evaluate(native => native.isFocused()), 'The main window can cover the search window');
+  await tab.focus();
+  await workbench.keyboard.press('Control+f');
+  await poll(async () => await window.evaluate(native => native.isFocused()), 'Ctrl+F raises the existing search window');
+  assert.equal(await app.windows().length, 2);
+  assert.equal(await field.inputValue(), 'LEDGER');
+  assert.ok(await field.evaluate(node => document.activeElement === node));
+
+  const otherTab = workbench.locator('.tab').filter({ hasText: basename(files[1]) }).first();
+  await owner.evaluate(native => native.focus());
+  await otherTab.click();
+  await poll(() => popup.isClosed(), 'Switching away closes a search whose PDF is no longer visible');
+  const otherFrame = await pdfFrame(workbench, basename(files[1]));
+  await waitForImage(otherFrame.locator('[data-pdf-page="1"]'));
+  await otherTab.focus();
+  await workbench.keyboard.press('Control+f');
+  const otherPopup = await awaitSearchWindow(otherFrame);
+  assert.equal(await otherPopup.title(), `Find in ${basename(files[1])}`);
+  assert.equal(await otherPopup.locator('.pdf-find-filename').getAttribute('title'), files[1]);
+  await otherPopup.getByRole('button', { name: 'Close search' }).click();
+  await poll(() => otherPopup.isClosed(), 'Closing search leaves the document open');
+  await chooseMenubarAction(workbench, 'Edit', 'Find');
+  const menuPopup = await awaitSearchWindow(otherFrame);
+  assert.equal(await menuPopup.title(), `Find in ${basename(files[1])}`);
+  await closeSearch(otherFrame);
+  console.log('The search window moves, resizes, stays behind the owner when focused there, and returns with Ctrl+F');
+}
+
+async function verifyEditorToolbar(workbench, frame, file) {
+  const group = workbench.locator('.editor-group-container.active');
+  await group.locator('.breadcrumbs-control').waitFor({ state: 'hidden' });
+  const label = group.locator('.tab.active .tab-label');
+  await label.getByText(basename(file), { exact: true }).hover();
+  await workbench.locator('.monaco-hover').filter({ hasText: file }).waitFor();
+  await closeSearch(frame);
+  const mode = workbench.locator('.part.statusbar').getByRole('button', { name: 'Choose editor mode' });
+  const zoom = pdfZoomControls(workbench);
+  await zoom.waitFor();
+  await mode.click();
+  const menu = workbench.locator('.context-view .monaco-menu');
+  await menu.getByText(/^PDF Viewer/).waitFor();
+  await menu.getByText('Text Editor', { exact: true }).waitFor();
+  await menu.getByText(/Set Default for.*\.pdf/).waitFor();
+  await workbench.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  console.log('The PDF tab shows its full path on hover and the toolbar opens the native editor mode menu');
 }
 
 async function verifySearchOptions(frame) {
-  await openPdfTools(frame);
-  const field = frame.getByRole('searchbox', { name: 'Find text' });
-  const options = frame.getByRole('button', { name: 'Search options' });
-  const menu = frame.getByRole('group', { name: 'Search options' });
+  const popup = await openPdfTools(frame);
+  const field = popup.getByRole('searchbox', { name: 'Find text' });
+  const options = popup.getByRole('button', { name: 'Search options' });
+  const menu = popup.getByRole('group', { name: 'Search options' });
   assert.ok(!await menu.isVisible());
 
   for (const { query, label, before, after } of [
@@ -1555,14 +1712,14 @@ async function verifySearchOptions(frame) {
     { query: 'L.DGER', label: 'Regular expression', before: 'No matches', after: '1 of 3' },
   ]) {
     await field.fill(query);
-    await frame.getByText(before, { exact: true }).waitFor();
+    await popup.getByText(before, { exact: true }).waitFor();
     await options.click();
     const option = menu.getByRole('checkbox', { name: label });
     await option.check();
-    await frame.getByText(after, { exact: true }).waitFor();
+    await popup.getByText(after, { exact: true }).waitFor();
     assert.equal(await options.getAttribute('data-active'), 'true');
     await option.uncheck();
-    await frame.getByText(before, { exact: true }).waitFor();
+    await popup.getByText(before, { exact: true }).waitFor();
     await option.press('Escape');
     await menu.waitFor({ state: 'hidden' });
   }
@@ -1570,148 +1727,76 @@ async function verifySearchOptions(frame) {
 }
 
 async function verifyPdf(frame) {
-  await verifySearchOptions(frame);
-  await findInPdf(frame, 'Third LEDGER detail');
-  await frame.getByText('1 of 1', { exact: true }).waitFor();
-  await frame.getByLabel('Current page').filter({ hasText: '2 / 2' }).waitFor();
-  const find = frame.getByRole('searchbox', { name: 'Find text' });
-  const matches = frame.getByRole('list', { name: 'All matches' });
-  const chevron = frame.getByRole('button', { name: 'Search matches' });
-  const overlay = frame.locator('.search-overlay');
-  const fixedPosition = await overlay.boundingBox();
-  await find.fill('LEDGER');
-  await find.press('Enter');
-  await frame.getByText('1 of 3', { exact: true }).waitFor();
-  await frame.getByLabel('Current page').filter({ hasText: '1 / 2' }).waitFor();
-  for (const index of [2, 3, 1]) {
-    await find.press('Enter');
-    await frame.getByText(`${index} of 3`, { exact: true }).waitFor();
-    assert.equal(await chevron.getAttribute('aria-expanded'), 'false');
-    assert.ok(!await matches.isVisible());
-    if (index === 3) await frame.getByLabel('Current page').filter({ hasText: '2 / 2' }).waitFor();
-  }
-  assert.deepEqual(await overlay.boundingBox(), fixedPosition, 'Search stays fixed as the PDF scrolls across pages');
-
-  const zoomField = frame.getByRole('textbox', { name: 'Zoom percent' });
-  const searchZoom = await zoomField.inputValue();
-  const beforeOpening = await readingPosition(frame);
-  await chevron.click();
-  await matches.waitFor();
-  assert.deepEqual(await readingPosition(frame), beforeOpening, 'Opening the match list leaves the PDF exactly in place');
-  const rows = matches.getByRole('button');
-  assert.equal(await rows.count(), 3);
-  assert.ok(await find.evaluate(node => document.activeElement === node));
-  await find.press('Shift+Enter');
-  await frame.getByText('3 of 3', { exact: true }).waitFor();
-  await verifyUncoveredMatch(frame);
-  await frame.getByLabel('Current page').filter({ hasText: '2 / 2' }).waitFor();
-  await find.press('Enter');
-  await frame.getByText('1 of 3', { exact: true }).waitFor();
-  await verifyUncoveredMatch(frame);
-  const beforeVisibleMatch = await readingPosition(frame);
-  assert.notDeepEqual(beforeVisibleMatch, beforeOpening, 'The first hit needs a different position to clear the open list');
-  await find.press('Enter');
-  await frame.getByText('2 of 3', { exact: true }).waitFor();
-  await verifyUncoveredMatch(frame);
-  assert.deepEqual(await readingPosition(frame), beforeVisibleMatch, 'Enter leaves the PDF in place when the next match is already visible');
-
-  for (const dismiss of [() => chevron.click(), () => find.press('Escape'), () => rows.first().press('Escape'),
-    () => frame.locator('.preview').press('Escape')]) {
-    await dismiss();
-    await matches.waitFor({ state: 'hidden' });
-    assert.equal(await find.inputValue(), 'LEDGER', 'Closing results keeps the search query');
-    assert.deepEqual(await readingPosition(frame), beforeVisibleMatch, 'Closing results preserves the PDF position set by Enter');
-    await chevron.click();
-    await matches.waitFor();
-    assert.deepEqual(await readingPosition(frame), beforeVisibleMatch, 'Reopening results preserves the PDF position');
-  }
-
-  await frame.getByRole('button', { name: 'Pin search panel' }).click();
-  await frame.locator('.stage').hover();
-  await overlay.waitFor({ state: 'hidden' });
-  assert.deepEqual(await readingPosition(frame), beforeVisibleMatch, 'Auto-hiding the whole panel leaves the PDF in place');
-  await openPdfTools(frame);
-  assert.equal(await find.inputValue(), 'LEDGER');
-  await chevron.click();
-  await matches.waitFor();
-
-  // Force overflow even with a short fixture so the current row must scroll into view.
-  await matches.evaluate(node => { node.style.maxHeight = '56px'; });
-  for (const index of [3, 1, 2]) {
-    await frame.page().keyboard.press('Enter');
-    await poll(() => rows.nth(index - 1).evaluate(row => {
-      const { top, bottom } = row.getBoundingClientRect();
-      const viewport = row.closest('ol').getBoundingClientRect();
-      return row.getAttribute('aria-current') === 'true' && top >= viewport.top && bottom <= viewport.bottom;
-    }), `Match ${index} is current and scrolled into the open list`);
-    assert.equal(await matches.locator('[aria-current="true"]').count(), 1);
-    await verifyUncoveredMatch(frame);
-  }
-  await matches.evaluate(node => { node.style.removeProperty('max-height'); });
-  await rows.first().click();
-  await verifyUncoveredMatch(frame);
-  const rowColor = row => row.evaluate(node => getComputedStyle(node).backgroundColor);
-  assert.notEqual(await rowColor(rows.first()), await rowColor(rows.last()), 'The current result has a visible selection color');
-  await frame.getByRole('button', { name: 'Previous match' }).click();
-  assert.equal(await rows.last().getAttribute('aria-current'), 'true');
-  await frame.getByRole('button', { name: 'Next match' }).click();
-  assert.equal(await rows.first().getAttribute('aria-current'), 'true');
-  await rows.last().click();
-  assert.equal(await rows.last().getAttribute('aria-current'), 'true');
-  await rows.first().click();
-  await verifyUncoveredMatch(frame);
-  assert.equal(await zoomField.inputValue(), searchZoom);
-  await frame.page().screenshot({ path: join(run, 'search.png') });
-  await find.press('Escape');
-  await matches.waitFor({ state: 'hidden' });
-
   const pageImage = frame.locator('[data-pdf-page="1"]');
-  await waitForImage(pageImage);
-  const highlightPaints = await searchHighlightPaints(frame);
-  assert.notEqual(highlightPaints.active.style, highlightPaints.other.style);
-  await poll(async () => {
-    const colors = await pageImage.evaluate(node => Array.from(node.querySelectorAll('.search-background div > div, .search-background polygon')).map(shape => {
-      const style = getComputedStyle(shape);
-      return [style.backgroundColor, style.fill];
-    }).flat());
-    return Object.values(highlightPaints).every(paint => colors.includes(paint.style));
-  }, 'Both match colors painted on page');
-  await checkHighlightPixels(frame, pageImage, highlightPaints);
-  await find.press('Escape');
-  assert.equal(await frame.getByRole('button', { name: 'Pin search panel' }).getAttribute('aria-pressed'), 'true');
-  await closeSearch(frame);
-  console.log('Opening or closing the list and stepping to an already visible match keep the PDF in place');
-
+  if (!viewerOnly) {
+    await verifySearchOptions(frame);
+    const popup = await findInPdf(frame, 'Third LEDGER detail');
+    const find = popup.getByRole('searchbox', { name: 'Find text' });
+    await popup.getByText('1 of 1', { exact: true }).waitFor();
+    await frame.locator('.preview[data-current-page="2"]').waitFor();
+    await jumpToPage(frame, 1);
+    await find.fill('LEDGER');
+    await find.press('Enter');
+    await popup.getByText('1 of 3', { exact: true }).waitFor();
+    const matches = popup.getByRole('list', { name: 'All matches' });
+    const rows = matches.getByRole('button');
+    assert.equal(await rows.count(), 3);
+    const counter = popup.locator('.pdf-find-count');
+    const before = await readingPosition(frame);
+    await counter.click();
+    await matches.waitFor({ state: 'hidden' });
+    await counter.click();
+    await matches.waitFor();
+    assert.deepEqual(await readingPosition(frame), before, 'Showing the separate results leaves the document in place');
+    for (const index of [2, 3, 1]) {
+      await find.press('Enter');
+      await popup.getByText(`${index} of 3`, { exact: true }).waitFor();
+      assert.equal(await rows.nth(index - 1).getAttribute('aria-current'), 'true');
+      await verifyUncoveredMatch(frame);
+    }
+    await rows.last().click();
+    await popup.getByText('3 of 3', { exact: true }).waitFor();
+    await rows.first().click();
+    await popup.getByText('1 of 3', { exact: true }).waitFor();
+    await closeSearch(frame);
+    await waitForImage(pageImage);
+    const highlightPaints = await searchHighlightPaints(frame);
+    assert.notEqual(highlightPaints.active.style, highlightPaints.other.style);
+    await checkHighlightPixels(frame, pageImage, highlightPaints);
+  }
+  if (!viewerOnly) await jumpToPage(frame, 1);
   await addReviewComment(frame, pageImage, 44, 'Verified review comment');
   await frame.getByRole('button', { name: 'Close comment card' }).click();
   console.log('Selected text with the mouse and added a PDF highlight comment');
+  if (viewerOnly) return;
 
-  await openPdfTools(frame);
-  await frame.getByRole('button', { name: 'Zoom out' }).click();
-  await poll(async () => Number.parseInt(await zoomField.inputValue(), 10) < Number.parseInt(searchZoom, 10), 'Zoom out from the floating panel');
+  const zoom = pdfZoomControls(frame.page());
+  const zoomField = zoom.getByRole('textbox', { name: 'Zoom percent' });
+  const initialZoom = Number.parseInt(await zoomField.inputValue(), 10);
+  await zoom.getByRole('button', { name: 'Zoom out' }).click();
+  await poll(async () => Number.parseInt(await zoomField.inputValue(), 10) < initialZoom, 'Zoom out from the status bar');
   const zoomedOut = Number.parseInt(await zoomField.inputValue(), 10);
-  await frame.getByRole('button', { name: 'Zoom in' }).click();
-  await poll(async () => Number.parseInt(await zoomField.inputValue(), 10) > zoomedOut, 'Zoom in from the floating panel');
+  await zoom.getByRole('button', { name: 'Zoom in' }).click();
+  await poll(async () => Number.parseInt(await zoomField.inputValue(), 10) > zoomedOut, 'Zoom in from the status bar');
   for (const percent of ['25', '4000']) {
     await zoomField.fill(percent);
-    await poll(async () => await zoomField.inputValue() === percent, `Typed zoom ${percent}%`);
     await zoomField.press('Enter');
     await poll(async () => await zoomField.inputValue() === `${percent}%`, `Applied zoom ${percent}%`);
   }
-  await findInPdf(frame, 'LEDGER');
-  await frame.getByText('1 of 3', { exact: true }).waitFor();
+  if (!viewerOnly) {
+    const popup = await findInPdf(frame, 'LEDGER');
+    await popup.getByText('1 of 3', { exact: true }).waitFor();
+    await popup.getByRole('button', { name: 'Next match' }).click();
+    await popup.getByText('2 of 3', { exact: true }).waitFor();
+    await verifyUncoveredMatch(frame, { allowClipping: true });
+    assert.equal(await zoomField.inputValue(), '4000%');
+    await closeSearch(frame);
+  }
   const tiles = () => frame.locator('.page-art img').evaluateAll(images => images.filter(img => img.style.width.endsWith('px')).map(img => ({
     complete: img.complete, width: img.naturalWidth, height: img.naturalHeight, styleWidth: img.style.width,
   })));
   await poll(async () => (await tiles()).some(tile => tile.complete && tile.width > 0 && tile.height > 0), 'Rendered high zoom image tiles');
-  console.log(`Tile at 4000%: ${JSON.stringify((await tiles()).find(tile => tile.complete && tile.width > 0))}`);
   await frame.page().screenshot({ path: join(run, 'zoom-4000.png') });
-  await chevron.click();
-  await find.press('Enter');
-  await frame.getByText('2 of 3', { exact: true }).waitFor();
-  await verifyUncoveredMatch(frame, { allowClipping: true });
-  assert.equal(await zoomField.inputValue(), '4000%');
-  await closeSearch(frame);
   console.log('25% and 4000% with rendered PDF tiles');
 }
 
@@ -1719,14 +1804,10 @@ async function verifyUncoveredMatch(frame, { allowClipping = false } = {}) {
   const { active } = await searchHighlightPaints(frame);
   await poll(() => frame.evaluate(({ allowClipping, active }) => {
     const stage = document.querySelector('.stage').getBoundingClientRect();
-    const bar = document.querySelector('.search-overlay').getBoundingClientRect();
-    const list = document.querySelector('.search-results').getBoundingClientRect();
     const match = Array.from(document.querySelectorAll('.search-background div > div'))
       .find(node => getComputedStyle(node).backgroundColor === active);
-    if (!list.height || !match) return false;
+    if (!match) return false;
     const { top, bottom, left, right } = match.getBoundingClientRect();
-    const disjoint = box => left >= box.right || right <= box.left || top >= box.bottom || bottom <= box.top;
-    if (!disjoint(bar) || !disjoint(list)) return false;
     if (allowClipping) return top < stage.bottom && bottom > stage.top && right > stage.left && left < stage.right;
     return top >= stage.top && bottom <= stage.bottom && left >= stage.left && right <= stage.right;
   }, { allowClipping, active: active.style }), 'The current PDF match is visible with the results open');

@@ -21,7 +21,7 @@ const visibleItems: Record<string, readonly string[]> = {
 	MenubarViewMenu: [
 		'workbench.action.showCommands', 'workbench.action.toggleSidebarVisibility',
 		'outline.focus', 'timeline.focus', 'MenubarLayoutMenu', 'MenubarAppearanceMenu',
-		'pdfutl.zoomIn', 'pdfutl.zoomOut', 'pdfutl.actualSize', 'pdfutl.fitPage',
+		'pdfutl.zoomIn', 'pdfutl.zoomOut', 'pdfutl.actualSize', 'pdfutl.fitPage', 'pdfutl.toggleCleanReading',
 	],
 	MenubarAppearanceMenu: [
 		'workbench.action.toggleFullScreen', 'workbench.action.toggleStatusbarVisibility',

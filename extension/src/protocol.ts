@@ -1,4 +1,6 @@
 import type { PdfOutlineRequest, PdfOutlineResponse } from './outlineProtocol';
+import type { PdfSearchMessage, PdfSearchRequest } from './pdfSearchProtocol';
+import type { PdfZoomCommand, PdfStatusState } from './pdfStatusProtocol';
 import type { PdfAnnotationActivity, PdfAnnotationUndo, PdfFragment, PdfReadingPosition, SavedPdfCommentEdit, SavedPdfHighlight } from './pdfAnnotationActivity';
 
 export type ViewerMessage =
@@ -6,6 +8,9 @@ export type ViewerMessage =
   | { type: 'opened' }
   | { type: 'toggleFullscreen' }
   | { type: 'exitFullscreen' }
+  | { type: 'toggleCleanReading' }
+  | PdfSearchMessage
+  | PdfStatusState
   | { type: 'annotationSaved'; id: string; activity: PdfAnnotationActivity | PdfAnnotationUndo;
       highlights?: readonly SavedPdfHighlight[]; updatesHighlight?: true; commentEdit?: Omit<SavedPdfCommentEdit, 'editor'> }
   | { type: 'readingPosition'; position: PdfReadingPosition }
@@ -15,16 +20,20 @@ export type ViewerMessage =
   | { type: 'exportFailed'; requestId: string; message: string };
 
 export type PdfViewCommand =
-  | { type: 'focusFind' | 'focusPageNumber' | 'togglePageComments' | 'undoAnnotation' | 'addComment' | 'highlightSelection' }
+  | { type: 'focusFind' | 'togglePageComments' | 'undoAnnotation' | 'addComment' | 'highlightSelection' }
   | { type: 'moveSearch'; direction: 1 | -1 }
-  | { type: 'zoomPdf'; action: 'in' | 'out' | 'actualSize' | 'fitPage' };
+  | PdfZoomCommand;
 
 export type HostMessage =
   | { type: 'open'; name: string; bytes: ArrayBuffer; user: string; highlights: readonly SavedPdfHighlight[]; commentEdits: readonly SavedPdfCommentEdit[] }
   | PdfOutlineRequest
   | { type: 'revealFragment'; fragment: PdfFragment }
   | PdfViewCommand
+  | PdfSearchRequest
+  | { type: 'pdfutl.requestStatus' }
+  | { type: 'pdfutl.goToPdfPage'; page: number }
   | { type: 'pdfutl.fullscreen'; active: boolean }
+  | { type: 'pdfutl.cleanReading'; active: boolean }
   | { type: 'exportPdf'; requestId: string }
   | { type: 'annotationSaveResult'; id: string; error?: string }
   | { type: 'error'; message: string }

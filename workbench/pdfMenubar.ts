@@ -60,6 +60,7 @@ addCommand(MenuId.MenubarViewMenu, 'pdfutl.zoomIn', localize('pdfutl.zoomIn', "P
 addCommand(MenuId.MenubarViewMenu, 'pdfutl.zoomOut', localize('pdfutl.zoomOut', "PDF Zoom Out"), '3_pdf_zoom', 2);
 addCommand(MenuId.MenubarViewMenu, 'pdfutl.actualSize', localize('pdfutl.actualSize', "Actual Size (100%)"), '3_pdf_zoom', 3);
 addCommand(MenuId.MenubarViewMenu, 'pdfutl.fitPage', localize('pdfutl.fitPage', "Fit Page"), '3_pdf_zoom', 4);
+addCommand(MenuId.MenubarViewMenu, 'pdfutl.toggleCleanReading', localize('pdfutl.readingControls', "Toggle PDF Reading Controls"), '3_pdf_zoom', 5);
 addCommand(MenuId.MenubarGoMenu, 'pdfutl.goToPage', localize('pdfutl.goToPage', "Go to &&Page..."), '4_page', 1);
 
 const annotationsMenu = new MenuId('PdfutlMenubarAnnotationsMenu');

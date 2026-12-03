@@ -1,0 +1,87 @@
+.monaco-workbench .pdfutl-editor-status,
+.monaco-workbench .pdfutl-editor-status form {
+	display: flex;
+	align-items: center;
+	height: 100%;
+	gap: 2px;
+}
+
+.monaco-workbench .pdfutl-editor-status {
+	gap: 4px;
+	margin-inline-end: 4px;
+}
+
+.monaco-workbench .pdfutl-editor-status [hidden] { display: none; }
+
+.monaco-workbench .pdfutl-editor-status :is(button, input) {
+	box-sizing: border-box;
+	height: 20px;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+}
+
+.monaco-workbench .pdfutl-editor-status button {
+	display: grid;
+	width: 22px;
+	padding: 0;
+	place-items: center;
+	cursor: pointer;
+}
+
+.monaco-workbench .pdfutl-editor-status button:hover:enabled {
+	background: var(--vscode-statusBarItem-hoverBackground);
+	color: var(--vscode-statusBarItem-hoverForeground, inherit);
+}
+
+.monaco-workbench .pdfutl-editor-status :disabled {
+	color: var(--vscode-disabledForeground);
+	cursor: default;
+}
+
+.monaco-workbench .pdfutl-editor-status input {
+	width: 47px;
+	padding: 0 2px;
+	text-align: center;
+	font-variant-numeric: tabular-nums;
+}
+
+.monaco-workbench .pdfutl-editor-status input:focus {
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+}
+
+.monaco-workbench .pdfutl-editor-status :is(input:focus, button:focus-visible) {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.monaco-workbench .pdfutl-status-page {
+	white-space: pre;
+	font-variant-numeric: tabular-nums;
+	padding-inline-end: 4px;
+}
+
+.monaco-workbench .pdfutl-status-page button {
+	width: auto;
+	min-width: 20px;
+	padding-inline: 3px;
+}
+
+.monaco-workbench .pdfutl-status-page input {
+	width: 3.6em;
+}
+
+.monaco-workbench .pdfutl-status-page input[aria-invalid='true'] {
+	outline-color: var(--vscode-inputValidation-errorBorder);
+}
+
+.pdfutl-status-page-error {
+	display: block;
+	padding: 4px 8px;
+	border: 1px solid var(--vscode-inputValidation-errorBorder, currentColor);
+	background: var(--vscode-inputValidation-errorBackground, var(--vscode-editorWidget-background));
+	color: var(--vscode-inputValidation-errorForeground, var(--vscode-foreground));
+}

@@ -1,0 +1,31 @@
+export interface PdfSearchDraft {
+  readonly query: string;
+  readonly matchCase: boolean;
+  readonly wholeWord: boolean;
+  readonly regex: boolean;
+}
+
+export type PdfSearchStep = 'enter' | -1 | 1;
+
+export interface PdfSearchMatch {
+  readonly page?: number;
+  readonly snippet?: { readonly before: string; readonly match: string; readonly after: string };
+}
+
+export interface PdfSearchState {
+  readonly draft: PdfSearchDraft;
+  readonly revision: number;
+  readonly active: number;
+  readonly status: string;
+  readonly matches: readonly PdfSearchMatch[];
+}
+
+export type PdfSearchRequest =
+  | { type: 'pdfutl.searchSync'; active: boolean }
+  | { type: 'pdfutl.searchEdit'; draft: PdfSearchDraft; revision: number }
+  | { type: 'pdfutl.searchMove'; step: PdfSearchStep }
+  | { type: 'pdfutl.searchSelect'; index: number; revision: number };
+
+export type PdfSearchMessage =
+  | { type: 'pdfutl.openSearch' }
+  | { type: 'pdfutl.searchState'; state: PdfSearchState };

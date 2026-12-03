@@ -8,6 +8,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { defaultSettings, electronVersion, productDisplay, root } from './code-oss.mjs';
+import { includePortableDependencyFile } from './portable-dependencies.mjs';
 
 const targets = {
   win32: {
@@ -108,14 +109,17 @@ try {
     }
   }
 
+  const nativePlatform = `${process.platform}-${process.arch}`;
   for (const dependency of getProductionDependencies(source)) {
-    const destination = join(app, relative(source, dependency.folder));
+    const dependencyPath = relative(source, dependency.folder);
+    const parts = dependencyPath.split(sep);
+    const packageName = parts.slice(parts.lastIndexOf('node_modules') + 1).join('/');
+    const destination = join(app, dependencyPath);
     await cp(dependency.source, destination, {
       recursive: true,
       filter(file) {
-        const parts = relative(dependency.source, file).split(sep);
-        return !parts.some(part => ['node_modules', '.git', 'obj', 'obj.target', '.deps'].includes(part))
-          && !/\.(?:map|pdb|iobj|ipdb|obj|lib|exp|ilk|a|o|tlog)$/i.test(file);
+        const path = relative(dependency.source, file).split(sep).join('/');
+        return includePortableDependencyFile(packageName, path, nativePlatform);
       },
     });
   }

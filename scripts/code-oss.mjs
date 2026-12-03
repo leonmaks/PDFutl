@@ -111,6 +111,7 @@ function prepare() {
   preparePdfThemeName();
   preparePdfWindowZoom();
   preparePdfFullscreen();
+  preparePdfEditorToolbar();
   patchCodeOssSource('workbench/contrib/customEditor/browser/customEditorInput.ts', source => {
     if (source.includes("'pdfutl.saveAs'")) return source;
     return source
@@ -378,6 +379,50 @@ Registry.as<IConfigurationMigrationRegistry>(Extensions.ConfigurationMigration)
   });
 }
 
+function preparePdfEditorToolbar() {
+  const editorDir = 'workbench/browser/parts/editor';
+  for (const [directory, file] of [['workbench', 'pdfEditorStatus.ts'], ['workbench', 'pdfSearchWindow.ts'],
+    ['extension/src', 'pdfSearchForm.ts'], ['extension/src', 'pdfSearchProtocol.ts'], ['extension/src', 'pdfStatusProtocol.ts']]) {
+    const implementation = readFileSync(join(root, directory, file));
+    const target = join(codeOss, 'src', 'vs', editorDir, file);
+    if (!existsSync(target) || !implementation.equals(readFileSync(target))) writeFileSync(target, implementation);
+  }
+  patchCodeOssSource(`${editorDir}/breadcrumbsControl.ts`, source => {
+    return source.replace(/if \((?:this\._editorGroup\.activeEditor\?\.editorId === 'pdfutl\.viewer' \|\| )?!uri \|\| !this\._canShowBreadcrumbsFor\(uri\)\) \{/,
+      "if (!uri || uri.path.toLowerCase().endsWith('.pdf') || !this._canShowBreadcrumbsFor(uri)) {");
+  });
+  patchCodeOssSource(`${editorDir}/multiEditorTabsControl.ts`, source => source.replace(
+    'description = tabLabel.description || \'\';',
+    "description = editor.editorId === 'pdfutl.viewer' ? '' : tabLabel.description || '';",
+  ));
+  patchCodeOssSource(`${editorDir}/singleEditorTabsControl.ts`, source => source.replace(
+    "description = editor.getDescription(this.getVerbosity(labelFormat)) || '';",
+    "description = editor.editorId === 'pdfutl.viewer' ? '' : editor.getDescription(this.getVerbosity(labelFormat)) || '';",
+  ));
+  patchCodeOssSource('workbench/browser/actions/windowActions.ts', source => {
+    const anchor = "import { togglePdfFullscreen } from './pdfFullscreen.js';";
+    return source.includes('pdfEditorStatus.js') ? source : source.replace(anchor, `${anchor}
+import '../parts/editor/pdfEditorStatus.js';`);
+  });
+  patchCodeOssSource('workbench/contrib/webviewPanel/browser/webviewEditor.ts', source => {
+    const current = source
+      .replace(/^import \{ listenForPdf(?:EditorTypeMenu|ZoomStatus) \}.*\r?\n/gm, '')
+      .replace(/^\s*this\._webviewVisibleDisposables\.add\(this\.pdfInstantiationService\.invokeFunction\(listenForPdf(?:EditorTypeMenu|ZoomStatus), input, this\.group\)\);\r?\n/gm, '\n');
+    if (current.includes('listenForPdfSearchWindow')) return current;
+    const anchor = "import { EditorPane } from '../../../browser/parts/editor/editorPane.js';";
+    return current.replace(anchor, `${anchor}
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { listenForPdfSearchWindow } from '../../../browser/parts/editor/pdfSearchWindow.js';`)
+      .replace('@ITelemetryService telemetryService: ITelemetryService,', `@ITelemetryService telemetryService: ITelemetryService,
+		@IInstantiationService private readonly pdfInstantiationService: IInstantiationService,`)
+      .replace('this._webviewVisibleDisposables.add(this.trackFocus(input.webview));',
+        `this._webviewVisibleDisposables.add(this.trackFocus(input.webview));
+		if (input.viewType === 'pdfutl.viewer') {
+			this._webviewVisibleDisposables.add(this.pdfInstantiationService.invokeFunction(listenForPdfSearchWindow, input, this.group));
+		}`);
+  });
+}
+
 function preparePdfFullscreen() {
   const actionsDir = 'workbench/browser/actions';
   const implementation = readFileSync(join(root, 'workbench', 'pdfFullscreen.ts'));
@@ -385,7 +430,8 @@ function preparePdfFullscreen() {
   if (!existsSync(target) || !implementation.equals(readFileSync(target))) writeFileSync(target, implementation);
 
   // A running development instance caches the list of CSS modules for new windows.
-  const styles = readFileSync(join(root, 'workbench', 'pdfFullscreen.css'), 'utf8');
+  const styles = ['pdfFullscreen.css', 'pdfSearchWindow.css', 'pdfEditorStatus.css']
+    .map(file => readFileSync(join(root, 'workbench', file), 'utf8')).join('\n');
   const marker = '\n/* PDFutl fullscreen */\n';
   patchCodeOssSource(`${actionsDir}/media/actions.css`, source =>
     `${source.split(/\r?\n\/\* PDF[Uu]tl fullscreen \*\//, 1)[0].trimEnd()}\n${marker}${styles}`);
