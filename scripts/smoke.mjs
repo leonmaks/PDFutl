@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { _electron } from 'playwright-core';
@@ -10,6 +10,9 @@ import { makeFixtures } from './fixtures.mjs';
 await mkdir(join(root, '.smoke'), { recursive: true });
 const run = await mkdtemp(join(root, '.smoke', 'run-'));
 const files = await makeFixtures(join(run, 'documents'));
+const editorWorkerOnly = process.argv.includes('--editor-worker');
+const workerLink = 'https://example.invalid/pdfutl-worker';
+if (editorWorkerOnly) await appendFile(files[0], `\n% ${workerLink}\n`);
 const originalBytes = await Promise.all(files.map(file => readFile(file)));
 const pinnedFolder = dirname(files[0]);
 const archiveFolder = join(run, 'Archive');
@@ -34,7 +37,7 @@ if (portableArg) {
 const workbenchArgs = (docs = []) => portableArg ? docs : appArguments(profile, docs);
 const args = viewerOnly
   ? [join(root, 'scripts', 'viewer-test-host.cjs'), files[0], copyPath, profile]
-  : workbenchArgs(files);
+  : workbenchArgs(editorWorkerOnly ? [files[0]] : files);
 let app = await launch(args);
 let workbench;
 
@@ -63,6 +66,8 @@ try {
     await verifyStatusZoom(workbench);
   } else if (scrollbarsOnly) {
     await verifyPdfScrollbars(workbench);
+  } else if (editorWorkerOnly) {
+    await verifyTextEditorWorker(workbench);
   } else {
     await verifyWithWorkbench(workbench);
     const readingPositions = await setReadingPositions(workbench);
@@ -1496,6 +1501,69 @@ async function verifyPdfScrollbars(workbench) {
   await singlePage.locator('[aria-orientation="horizontal"][role="scrollbar"]').waitFor();
   await singlePage.locator('[aria-orientation="vertical"][role="scrollbar"]').waitFor();
   console.log('The PDF scrollbar is draggable and each axis appears only when the page overflows');
+}
+
+async function verifyTextEditorWorker(workbench) {
+  const tab = workbench.getByRole('tab').filter({ hasText: basename(files[0]) }).first();
+  await tab.click();
+  const frame = await pdfFrame(workbench, basename(files[0]));
+  await waitForImage(frame.locator('[data-pdf-page="1"]'));
+
+  let editorWorkerReady = false;
+  const workerErrors = [];
+  workbench.on('pageerror', error => {
+    if (error.message.includes('editorWebWorkerMain.js')) workerErrors.push(error.message);
+  });
+  await workbench.exposeFunction('reportPdfutlEditorWorkerReady', () => { editorWorkerReady = true; });
+  await workbench.evaluate(() => {
+    globalThis.Worker = new Proxy(globalThis.Worker, {
+      construct(target, args, newTarget) {
+        const worker = Reflect.construct(target, args, newTarget);
+        if (args[1]?.name === 'editorWorkerService') {
+          worker.addEventListener('message', event => {
+            if (event.data?.type === 'vscode-worker-ready') void globalThis.reportPdfutlEditorWorkerReady();
+          });
+        }
+        return worker;
+      },
+    });
+  });
+
+  const mode = workbench.getByRole('button', { name: 'Choose editor mode' });
+  const menu = workbench.locator('.context-view .monaco-menu');
+  const text = workbench.locator('.editor-group-container.active .monaco-editor .view-lines');
+  async function selectMode(label) {
+    await mode.click();
+    const action = menu.getByText(label, { exact: typeof label === 'string' });
+    await action.waitFor();
+    // Code-OSS delays handling mouse-up after mounting a menu.
+    await workbench.waitForTimeout(120);
+    await action.click();
+  }
+
+  await selectMode('Text Editor');
+  await text.getByText(/%PDF-/).first().waitFor();
+  await poll(() => {
+    assert.deepEqual(workerErrors, []);
+    return editorWorkerReady;
+  }, 'The text editor Web Worker starts');
+  await text.click();
+  await workbench.keyboard.press('Control+End');
+  await text.locator('.detected-link').filter({ hasText: workerLink }).waitFor();
+  await workbench.keyboard.insertText('PDFUTL_WORKER_EDIT');
+  await text.getByText('PDFUTL_WORKER_EDIT', { exact: true }).waitFor();
+  await workbench.keyboard.press('Control+z');
+  await text.getByText('PDFUTL_WORKER_EDIT', { exact: true }).waitFor({ state: 'hidden' });
+
+  await selectMode(/^PDF Viewer/);
+  await waitForImage((await pdfFrame(workbench, basename(files[0]))).locator('[data-pdf-page="1"]'));
+  await selectMode('Text Editor');
+  await text.waitFor();
+  await selectMode(/^PDF Viewer/);
+  await waitForImage((await pdfFrame(workbench, basename(files[0]))).locator('[data-pdf-page="1"]'));
+  assert.deepEqual(workerErrors, []);
+  assert.deepEqual(await readFile(files[0]), originalBytes[0]);
+  console.log('The text editor worker starts, detects links, and survives switching between editor modes');
 }
 
 async function verifyStatusZoom(workbench) {

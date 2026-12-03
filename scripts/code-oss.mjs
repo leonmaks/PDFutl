@@ -112,6 +112,7 @@ function prepare() {
   preparePdfWindowZoom();
   preparePdfFullscreen();
   preparePdfEditorToolbar();
+  prepareWorkbenchWorkerRequests();
   patchCodeOssSource('workbench/contrib/customEditor/browser/customEditorInput.ts', source => {
     if (source.includes("'pdfutl.saveAs'")) return source;
     return source
@@ -376,6 +377,47 @@ function migratePdfutlThemeName(value: unknown): ConfigurationKeyValuePairs {
 Registry.as<IConfigurationMigrationRegistry>(Extensions.ConfigurationMigration)
 	.registerConfigurationMigrations([{ key: 'workbench.colorTheme', migrateFn: migratePdfutlThemeName }]);
 `;
+  });
+}
+
+function prepareWorkbenchWorkerRequests() {
+  patchCodeOssSource('code/electron-main/app.ts', source => {
+    if (source.includes('const workbenchWorkerOrigin =')) return source;
+    const newline = source.includes('\r\n') ? '\r\n' : '\n';
+    const original = `const isAllowedVsCodeFileRequest = (details: Electron.OnBeforeRequestListenerDetails) => {
+			const frame = details.frame;
+			if (!frame || frame.isDestroyed() || !this.windowsMainService) {
+				return false;
+			}`.replaceAll('\n', newline);
+    const requestCheck = '!isAllowedVsCodeFileRequest(details)';
+    if (!source.includes(original) || !source.includes(requestCheck)) {
+      throw new Error('Expected the Code-OSS vscode-file request filter');
+    }
+
+    return source
+      .replace("import { Schemas, VSCODE_AUTHORITY } from '../../base/common/network.js';",
+        `import { isEqualOrParent } from '../../base/common/extpath.js';${newline}import { FileAccess, Schemas, VSCODE_AUTHORITY } from '../../base/common/network.js';`)
+      .replace("import { join, posix } from '../../base/common/path.js';", "import { join, normalize, posix } from '../../base/common/path.js';")
+      .replace(original, `const workbenchWorkerOrigin = \`\${Schemas.vscodeFileResource}://\${VSCODE_AUTHORITY}\`;
+		const isAllowedVsCodeFileRequest = (uri: URI, details: Electron.OnBeforeRequestListenerDetails) => {
+			if (!this.windowsMainService) {
+				return false;
+			}
+
+			const frame = details.frame;
+			if (!frame) {
+				// Electron omits the frame for module imports from dedicated workers.
+				return details.initiatorOrigin === workbenchWorkerOrigin
+					&& uri.authority === VSCODE_AUTHORITY
+					&& details.method === 'GET'
+					&& details.resourceType === 'script'
+					&& uri.path.endsWith('.js')
+					&& isEqualOrParent(normalize(FileAccess.uriToFileUri(uri).fsPath), join(this.environmentMainService.appRoot, 'out', 'vs'), !isLinux);
+			}
+			if (frame.isDestroyed()) {
+				return false;
+			}`.replaceAll('\n', newline))
+      .replace(requestCheck, '!isAllowedVsCodeFileRequest(uri, details)');
   });
 }
 
