@@ -19,14 +19,6 @@
 	display: block;
 }
 
-.monaco-pane-view .pane > .pdfutl-pinned-header:is(:hover, :focus-within) > .actions {
-	display: initial;
-}
-
-.pdfutl-pinned-header:not(:hover, :focus-within) .action-item:has(> :is(.codicon-case-sensitive, .codicon-calendar, .codicon-clock, .codicon-eye-closed, .codicon-pdfutl-name-asc, .codicon-pdfutl-name-desc, .codicon-pdfutl-date-asc, .codicon-pdfutl-date-desc)) {
-	display: none;
-}
-
 .pdfutl-pinned-date {
 	flex: 0 0 auto;
 	margin-inline-start: auto;
@@ -63,29 +55,4 @@
 
 .monaco-list-row:is(.selected, .focused) .pdfutl-pinned-date {
 	color: inherit;
-}
-
-.monaco-action-bar .action-label:is(.codicon-pdfutl-name-asc, .codicon-pdfutl-name-desc, .codicon-pdfutl-date-asc, .codicon-pdfutl-date-desc) {
-	position: relative;
-}
-
-.monaco-action-bar .action-label:is(.codicon-pdfutl-name-asc, .codicon-pdfutl-name-desc, .codicon-pdfutl-date-asc, .codicon-pdfutl-date-desc)::before {
-	transform: translateX(-2px);
-}
-
-.monaco-action-bar .action-label:is(.codicon-pdfutl-name-asc, .codicon-pdfutl-name-desc, .codicon-pdfutl-date-asc, .codicon-pdfutl-date-desc)::after {
-	content: '';
-	position: absolute;
-	inset-inline-end: 0;
-	top: 50%;
-	transform: translateY(-50%);
-	border-inline: 2px solid transparent;
-}
-
-.monaco-action-bar .action-label:is(.codicon-pdfutl-name-asc, .codicon-pdfutl-date-asc)::after {
-	border-bottom: 4px solid currentColor;
-}
-
-.monaco-action-bar .action-label:is(.codicon-pdfutl-name-desc, .codicon-pdfutl-date-desc)::after {
-	border-top: 4px solid currentColor;
 }

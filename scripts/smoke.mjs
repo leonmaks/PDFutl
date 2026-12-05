@@ -26,6 +26,7 @@ const menusOnly = process.argv.includes('--menus');
 const searchOnly = process.argv.includes('--search');
 const statusOnly = process.argv.includes('--status') || process.argv.includes('--zoom');
 const scrollbarsOnly = process.argv.includes('--scrollbars');
+const navigatorOnly = process.argv.includes('--navigator');
 const portableArg = process.argv.find(arg => arg.startsWith('--portable='));
 if (portableArg && viewerOnly) throw new Error('Choose either --portable or --viewer');
 const executable = portableArg ? resolve(portableArg.slice('--portable='.length)) : electron;
@@ -68,6 +69,18 @@ try {
     await verifyPdfScrollbars(workbench);
   } else if (editorWorkerOnly) {
     await verifyTextEditorWorker(workbench);
+  } else if (navigatorOnly) {
+    for (const file of files) {
+      await workbench.locator('.tab').filter({ hasText: basename(file) }).first().waitFor();
+    }
+    await workbench.locator('.tab').filter({ hasText: basename(files[0]) }).first().click();
+    const frame = await pdfFrame(workbench, basename(files[0]));
+    await waitForImage(frame.locator('[data-pdf-page="1"]'));
+    await verifyNavigatorSections(workbench);
+    await app.evaluate(({ dialog }, folders) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: folders });
+    }, [pinnedFolder, archiveFolder]);
+    await verifyNavigator(workbench);
   } else {
     await verifyWithWorkbench(workbench);
     const readingPositions = await setReadingPositions(workbench);
@@ -929,6 +942,87 @@ async function verifyPdfOrder(workbench, paths) {
   }, `PDF tab and Open Editors order is ${expected.join(', ')}`);
 }
 
+async function verifyNavigatorSections(workbench) {
+  const navigator = workbench.locator('.part.sidebar .explorer-viewlet .monaco-pane-view');
+  const headers = navigator.locator('.split-view-view > .pane > .pane-header');
+  const headerFor = name => headers.filter({ has: workbench.getByRole('heading', { name, exact: true }) });
+  const names = ['Open Editors', 'Pinned Folders', 'Outline', 'Timeline'];
+  for (const name of names) await navigator.getByRole('heading', { name, exact: true }).waitFor();
+  assert.deepEqual(await headers.locator('h3').allTextContents(), names);
+
+  const headerStyles = await headers.evaluateAll(nodes => nodes.map(node => {
+    const style = getComputedStyle(node);
+    return [style.height, style.backgroundColor, style.color, style.fontWeight, style.cursor, style.alignItems];
+  }));
+  for (const style of headerStyles) assert.deepEqual(style, headerStyles[0]);
+
+  const dividers = navigator.locator(':scope > .monaco-split-view2 > .sash-container > .monaco-sash.horizontal');
+  async function checkDivider(index) {
+    await navigator.and(workbench.locator('.animated')).waitFor({ state: 'hidden' });
+    const below = headers.nth(index + 1);
+    const target = `${names[index]} / ${names[index + 1]}`;
+    const original = (await below.boundingBox()).y;
+    const positions = await dividers.evaluateAll(nodes => nodes.map(node => {
+      const { y, height } = node.getBoundingClientRect();
+      return y + height / 2;
+    }));
+    const dividerIndex = positions.findIndex(y => Math.abs(y - original) <= 2);
+    assert.ok(dividerIndex >= 0, `${target} has a native divider at the section edge`);
+    const divider = dividers.nth(dividerIndex);
+    const isEnabled = () => divider.evaluate(element => !element.classList.contains('disabled'));
+    await poll(isEnabled, `${target} has an enabled native divider`, 5_000);
+    const { x, y, width, height } = await divider.boundingBox();
+    const center = { x: x + width / 2, y: y + height / 2 };
+    const distance = await divider.evaluate(element => element.classList.contains('maximum') ? -24 : 24);
+    const highlighted = state => divider.evaluate((element, state) => {
+      if (!element.classList.contains(state)) return false;
+      const sample = document.createElement('span');
+      sample.style.color = 'var(--vscode-sash-hoverBorder)';
+      element.append(sample);
+      const themeColor = getComputedStyle(sample).color;
+      sample.remove();
+      return getComputedStyle(element, '::before').backgroundColor === themeColor;
+    }, state);
+
+    await workbench.mouse.move(center.x, center.y);
+    await poll(() => highlighted('hover'), `${target} uses the theme hover highlight`);
+    await workbench.mouse.down();
+    try {
+      await poll(() => highlighted('active'), `${target} uses the theme drag highlight`);
+      await workbench.mouse.move(center.x, center.y + distance, { steps: 4 });
+    } finally {
+      await workbench.mouse.up();
+    }
+    const moved = (await below.boundingBox()).y - original;
+    assert.ok(moved * Math.sign(distance) > 4, `${target} resizes the sections when dragged`);
+    const position = await divider.boundingBox();
+    await workbench.mouse.move(center.x, position.y + position.height / 2);
+    await workbench.mouse.down();
+    await workbench.mouse.move(center.x, center.y, { steps: 4 });
+    await workbench.mouse.up();
+    await poll(async () => Math.abs((await below.boundingBox()).y - original) <= 1, `${target} resizes back`);
+  }
+
+  await checkDivider(0);
+  const initiallyCollapsed = await navigator.locator('.pane-header[aria-expanded="false"] h3').allTextContents();
+  for (const name of initiallyCollapsed) {
+    const header = headerFor(name);
+    await header.click();
+    assert.equal(await header.getAttribute('aria-expanded'), 'true');
+  }
+  for (let index = 1; index < names.length - 1; index++) await checkDivider(index);
+  for (const name of names) {
+    const header = headerFor(name);
+    await header.press('Enter');
+    assert.equal(await header.getAttribute('aria-expanded'), 'false');
+    if (!initiallyCollapsed.includes(name)) {
+      await header.click();
+      assert.equal(await header.getAttribute('aria-expanded'), 'true');
+    }
+  }
+  console.log('Explorer sections share native headers, hover and drag highlights, and collapse controls');
+}
+
 async function verifyNavigator(workbench) {
   const sidebar = workbench.locator('.part.sidebar');
   const heading = label => sidebar.locator('.pane-header').filter({ has: workbench.getByRole('heading', { name: label, exact: true }) });
@@ -954,21 +1048,43 @@ async function verifyNavigator(workbench) {
     await session.detach();
   }
 
+  const otherSections = ['Open Editors', 'Outline', 'Timeline'].map(heading);
+  const expandedSections = [];
+  for (const section of otherSections) {
+    if (await section.getAttribute('aria-expanded') === 'true') {
+      expandedSections.push(section);
+      await section.click();
+    }
+  }
   const nested = join(pinnedFolder, 'Reference');
   await mkdir(nested);
   await mkdir(archiveFolder);
   await copyFile(files[1], join(nested, 'Nested.PDF'));
   await copyFile(files[1], join(nested, 'Older.pdf'));
+  await copyFile(files[1], join(nested, 'Between.pdf'));
+  await copyFile(files[1], join(archiveFolder, 'Archive A.pdf'));
+  await copyFile(files[1], join(archiveFolder, 'Archive Z.pdf'));
   await writeFile(join(nested, 'Notes.txt'), 'Excluded from the PDF navigator');
   const older = new Date(2025, 5, 1, 10, 5, 45);
-  const newer = new Date(2025, 5, 2, 10, 5, 45);
-  for (const path of [archiveFolder, files[0], join(nested, 'Older.pdf')]) await utimes(path, older, older);
-  for (const path of [pinnedFolder, files[1], join(nested, 'Nested.PDF')]) await utimes(path, newer, newer);
+  const middle = new Date(2025, 5, 2, 10, 5, 45);
+  const newer = new Date(2025, 5, 3, 10, 5, 45);
+  for (const path of [archiveFolder, files[0], join(nested, 'Older.pdf'), join(archiveFolder, 'Archive Z.pdf')]) {
+    await utimes(path, older, older);
+  }
+  await utimes(join(nested, 'Between.pdf'), middle, middle);
+  for (const path of [pinnedFolder, files[1], join(nested, 'Nested.PDF'), join(archiveFolder, 'Archive A.pdf')]) {
+    await utimes(path, newer, newer);
+  }
 
   const header = heading('Pinned Folders');
   const pinned = header.locator('..');
   await header.hover();
-  await pinned.getByRole('button', { name: 'Pin Folder…' }).last().click();
+  const optionsButton = header.getByRole('button', { name: 'Pinned Folders Options' });
+  const pin = header.getByRole('button', { name: 'Pin Folder…' });
+  const refresh = header.getByRole('button', { name: 'Refresh Pinned Folders' });
+  const positions = await Promise.all([optionsButton, pin, refresh].map(button => button.boundingBox()));
+  assert.ok(positions.every(Boolean) && positions[0].x < positions[1].x && positions[1].x < positions[2].x);
+  await pin.click();
   const row = name => pinned.getByRole('treeitem').filter({ has: workbench.getByText(name, { exact: true }) });
   const namesAtLevel = level => pinned.locator(`[role="treeitem"][aria-level="${level}"] .label-name`).allTextContents();
   const checkOrder = async (level, names, label) => {
@@ -978,30 +1094,42 @@ async function verifyNavigator(workbench) {
   const archive = row(basename(archiveFolder));
   const reference = row('Reference');
   const date = '.pdfutl-pinned-date';
+  const selectOption = async (option, activeSort) => {
+    const menu = await openPinnedOptions(workbench, header);
+    await menu.locator('[aria-checked="true"]').filter({ hasText: activeSort }).waitFor();
+    const action = menu.getByText(option, { exact: true });
+    await action.waitFor();
+    // Code-OSS activates mouse menu actions after the menu has opened.
+    await workbench.waitForTimeout(120);
+    await action.click();
+    await menu.waitFor({ state: 'hidden' });
+  };
   await checkOrder(1, ['Archive', 'documents'], 'Pinned roots sort by name');
-  await workbench.mouse.move(350, 10);
-  assert.equal(await header.getByRole('button', { name: /Sorted by name/ }).isVisible(), false);
-  await header.hover();
-  await header.getByRole('button', { name: /Sorted by name · A–Z/ }).click();
-  await checkOrder(1, ['documents', 'Archive'], 'Pinned roots reverse name order');
-  await header.getByRole('button', { name: /Sort by date/ }).click();
-  await checkOrder(1, ['Archive', 'documents'], 'Pinned roots sort oldest first');
-  await header.getByRole('button', { name: /Sorted by date · Oldest first/ }).click();
-  await checkOrder(1, ['documents', 'Archive'], 'Pinned roots sort newest first');
+  await archive.locator('.monaco-tl-twistie').click();
   await documents.locator('.monaco-tl-twistie').click();
-  await checkOrder(2, ['Reference', 'Review A.pdf', 'Review B.pdf'], 'Folder starts with its own name sort');
-  await documents.hover();
-  await documents.getByRole('button', { name: /Sorted by name · A–Z/ }).click();
-  await checkOrder(2, ['Reference', 'Review B.pdf', 'Review A.pdf'], 'Folder reverses its name sort');
-  await documents.getByRole('button', { name: /Sort by date/ }).click();
-  await checkOrder(2, ['Reference', 'Review A.pdf', 'Review B.pdf'], 'Folder sorts oldest first');
-  await documents.getByRole('button', { name: /Sorted by date · Oldest first/ }).click();
-  await checkOrder(2, ['Reference', 'Review B.pdf', 'Review A.pdf'], 'Folder sorts newest first');
   await reference.locator('.monaco-tl-twistie').click();
-  await checkOrder(3, ['Nested.PDF', 'Older.pdf'], 'Nested folder keeps an independent sort');
+  await checkOrder(3, ['Between.pdf', 'Nested.PDF', 'Older.pdf'], 'Name order starts in expanded descendants');
+  await selectOption('Sort by name · A–Z', 'Sort by name · A–Z');
+  await checkOrder(1, ['documents', 'Archive'], 'Pinned roots reverse name order');
+  await checkOrder(2, ['Reference', 'Review B.pdf', 'Review A.pdf', 'Archive Z.pdf', 'Archive A.pdf'], 'Both roots reverse by name without refreshing');
+  await checkOrder(3, ['Older.pdf', 'Nested.PDF', 'Between.pdf'], 'Expanded descendants reverse by name');
+  await selectOption('Sort by date', 'Sort by name · Z–A');
+  await checkOrder(1, ['Archive', 'documents'], 'Pinned roots sort oldest first');
+  await checkOrder(2, ['Archive Z.pdf', 'Archive A.pdf', 'Reference', 'Review A.pdf', 'Review B.pdf'], 'Both roots sort oldest first');
+  await checkOrder(3, ['Older.pdf', 'Between.pdf', 'Nested.PDF'], 'Expanded descendants sort chronologically');
+  await selectOption('Hide modification dates', 'Sort by date · Oldest first');
+  await pinned.locator(`${date}:visible`).first().waitFor({ state: 'hidden' });
+  await selectOption('Sort by date · Oldest first', 'Sort by date · Oldest first');
+  await checkOrder(1, ['documents', 'Archive'], 'Pinned roots sort newest first');
+  await checkOrder(2, ['Reference', 'Review B.pdf', 'Review A.pdf', 'Archive A.pdf', 'Archive Z.pdf'], 'Date sort applies with timestamps hidden');
+  await checkOrder(3, ['Nested.PDF', 'Between.pdf', 'Older.pdf'], 'Nested PDFs reverse by date with timestamps hidden');
+  await selectOption('Show modification dates', 'Sort by date · Newest first');
+  await row('Nested.PDF').locator(`${date}:visible`).waitFor();
+  await documents.hover();
+  assert.equal(await documents.locator('.pdfutl-pinned-row .actions .action-item').count(), 1);
+  await documents.getByRole('button', { name: 'Unpin Folder' }).and(documents.locator('.codicon-close')).waitFor();
   await reference.hover();
-  await reference.getByRole('button', { name: /Sort by date/ }).click();
-  await checkOrder(3, ['Older.pdf', 'Nested.PDF'], 'Nested folder changes its own sort');
+  assert.equal(await reference.locator('.pdfutl-pinned-row .actions .action-item').count(), 0);
   const dates = pinned.locator(`${date}:visible`);
   const edges = await dates.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().right));
   assert.ok(edges.length >= 6 && Math.max(...edges) - Math.min(...edges) <= 1, 'Dates align at the right edge across levels');
@@ -1020,27 +1148,43 @@ async function verifyNavigator(workbench) {
     rect.top >= narrowDate.row.top - 2 && rect.bottom <= narrowDate.row.bottom + 2),
   `Timestamp stays visible beside hover actions in a narrow sidebar: ${JSON.stringify(narrowDate)}`);
   await moveSidebarDivider(workbench, Math.round(wide - (await sidebar.boundingBox()).width));
-  await reference.hover();
-  await reference.getByRole('button', { name: 'Hide modification dates' }).click();
-  await row('Nested.PDF').locator(date).waitFor({ state: 'hidden' });
-  await archive.locator(date).waitFor();
+  await copyFile(files[1], join(nested, 'Fresh nested.pdf'));
+  await copyFile(files[1], join(archiveFolder, 'Fresh archive.pdf'));
+  const newest = new Date(2025, 5, 4, 10, 5, 45);
+  for (const path of [join(nested, 'Fresh nested.pdf'), join(archiveFolder, 'Fresh archive.pdf')]) {
+    await utimes(path, newest, newest);
+  }
+  await utimes(archiveFolder, older, older);
+  await row('Fresh nested.pdf').waitFor({ state: 'hidden' });
+  await row('Fresh archive.pdf').waitFor({ state: 'hidden' });
   await header.hover();
-  await header.getByRole('button', { name: 'Hide modification dates' }).click();
-  await archive.locator(date).waitFor({ state: 'hidden' });
-  await header.getByRole('button', { name: 'Show modification dates' }).click();
-  await archive.locator(date).waitFor();
-  assert.equal(await row('Nested.PDF').locator(date).isVisible(), false);
+  await refresh.click();
+  await checkOrder(2, ['Reference', 'Review B.pdf', 'Review A.pdf', 'Fresh archive.pdf', 'Archive A.pdf', 'Archive Z.pdf'], 'Section refresh reloads the second pinned folder');
+  await checkOrder(3, ['Fresh nested.pdf', 'Nested.PDF', 'Between.pdf', 'Older.pdf'], 'Section refresh reloads the expanded nested folder');
+  await archive.hover();
+  await archive.getByRole('button', { name: 'Unpin Folder' }).click();
+  await archive.waitFor({ state: 'hidden' });
+  assert.ok((await stat(archiveFolder)).isDirectory());
   await row('Nested.PDF').click();
   await waitForImage((await pdfFrame(workbench, 'Nested.PDF')).locator('[data-pdf-page="1"]'));
   assert.equal(await pinned.getByText('Notes.txt', { exact: true }).count(), 0);
   const nestedTab = workbench.locator('.editor-group-container .tab').filter({ hasText: 'Nested.PDF' });
   await nestedTab.locator('.tab-actions .action-label').click();
   await nestedTab.waitFor({ state: 'hidden' });
+  for (const section of expandedSections) await section.click();
   await editors.getByRole('listitem', { name: /Review A\.pdf/ }).click();
   await workbench.locator('.editor-group-container.active .tab.active').filter({ hasText: basename(files[0]) }).waitFor();
   await workbench.mouse.move(350, 10);
   await workbench.screenshot({ path: join(run, 'navigator.png') });
-  console.log('Pinned roots, folders and nested folders have independent sort controls and right-aligned date toggles');
+  console.log('Pinned Folders options update both roots and expanded descendants, with one refresh and one unpin action');
+}
+
+async function openPinnedOptions(workbench, header) {
+  await header.hover();
+  await header.getByRole('button', { name: 'Pinned Folders Options' }).click();
+  const menu = workbench.getByRole('menu').filter({ has: workbench.getByText(/^Sort by name/) });
+  await menu.waitFor();
+  return menu;
 }
 
 async function unpinRestoredFolder(workbench) {
@@ -1048,13 +1192,13 @@ async function unpinRestoredFolder(workbench) {
     .filter({ has: workbench.getByText(basename(pinnedFolder), { exact: true }) });
   await folder.waitFor();
   await folder.locator('.pdfutl-pinned-date').waitFor();
-  await folder.hover();
-  await folder.getByRole('button', { name: /Sorted by date · Newest first/ }).waitFor();
   const header = workbench.locator('.part.sidebar .pane-header').filter({
     has: workbench.getByRole('heading', { name: 'Pinned Folders', exact: true }),
   });
-  await header.hover();
-  await header.getByRole('button', { name: /Sorted by date · Newest first/ }).waitFor();
+  const menu = await openPinnedOptions(workbench, header);
+  await menu.locator('[aria-checked="true"]').filter({ hasText: 'Sort by date · Newest first' }).waitFor();
+  await workbench.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
   await folder.hover();
   await folder.getByRole('button', { name: 'Unpin Folder' }).click();
   await folder.waitFor({ state: 'hidden' });

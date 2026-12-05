@@ -27,7 +27,7 @@
       { "command": "pdfutl.highlightSelection", "title": "Highlight PDF Selection", "enablement": "activeCustomEditorId == pdfutl.viewer" },
       { "command": "pdfutl.togglePageComments", "title": "Toggle PDF Page Comments" },
       { "command": "pdfutl.pinFolder", "title": "Pin Folder…", "icon": "$(add)" },
-      { "command": "pdfutl.unpinFolder", "title": "Unpin Folder", "icon": "$(pinned)" },
+      { "command": "pdfutl.unpinFolder", "title": "Unpin Folder", "icon": "$(close)" },
       { "command": "pdfutl.refreshPinnedFolders", "title": "Refresh Pinned Folders", "icon": "$(refresh)" }
     ],
     "views": {
@@ -44,7 +44,7 @@
         { "command": "pdfutl.refreshPinnedFolders", "when": "view == pdfutl.pinnedFolders", "group": "navigation@2" }
       ],
       "view/item/context": [
-        { "command": "pdfutl.unpinFolder", "when": "view == pdfutl.pinnedFolders && viewItem =~ /^pdfutl[.]pinnedRoot:/", "group": "inline@4" }
+        { "command": "pdfutl.unpinFolder", "when": "view == pdfutl.pinnedFolders && viewItem == pdfutl.pinnedRoot", "group": "inline" }
       ],
       "commandPalette": [
         { "command": "pdfutl.unpinFolder", "when": "false" }

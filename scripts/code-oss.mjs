@@ -107,6 +107,7 @@ function prepare() {
   preparePdfTimelinePresentation();
   preparePdfOpenTracking();
   preparePdfOpenOrder();
+  prepareNavigatorSections();
   preparePdfPinnedFolders();
   preparePdfThemeName();
   preparePdfWindowZoom();
@@ -217,6 +218,27 @@ function prepare() {
       '$1$2\t\t\t\t\tif (onlyDocumentWindows && (lastSessionWindow.workspace || lastSessionWindow.folderUri || lastSessionWindow.remoteAuthority)) {$2\t\t\t\t\t\treturn undefined;$2\t\t\t\t\t}$2'));
 }
 
+function prepareNavigatorSections() {
+  patchCodeOssSource('workbench/contrib/files/browser/views/openEditorsView.ts', source => {
+    const standardSizing = 'this.viewDescriptorService.getViewContainerByViewId(this.id)?.id === VIEWLET_ID';
+    if (source.includes(standardSizing)) return source;
+    const imports = 'IFilesConfiguration, OpenEditor }';
+    const updateSize = 'private updateSize(): void {';
+    if (!source.includes(imports) || !source.includes(updateSize)) {
+      throw new Error('Expected the Code-OSS Open Editors sizing hook');
+    }
+
+    return source
+      .replace(imports, 'IFilesConfiguration, OpenEditor, VIEWLET_ID }')
+      .replace(updateSize, `private updateSize(): void {
+		// In Explorer use the shared ViewPane limits so the section stays resizable with any number of editors.
+		if (${standardSizing}) {
+			return;
+		}
+`);
+  });
+}
+
 function preparePdfPinnedFolders() {
   const viewsDir = 'workbench/browser/parts/views';
   for (const [source, target] of [['pdfPinnedFolders.ts', 'pdfPinnedFolders.ts'], ['pdfPinnedFolders.css', 'media/pdfPinnedFolders.css']]) {
@@ -225,16 +247,12 @@ function preparePdfPinnedFolders() {
     if (!existsSync(to) || !contents.equals(readFileSync(to))) writeFileSync(to, contents);
   }
   patchCodeOssSource(`${viewsDir}/treeView.ts`, source => {
+    // Drop the former header override in already prepared checkouts.
+    source = source.replace(/(?:\r?\n){2}\tprotected override renderHeader\(container: HTMLElement\): void \{\r?\n\t\tsuper\.renderHeader\(container\);\r?\n\t\tcontainer\.classList\.toggle\('pdfutl-pinned-header', this\.id === pdfPinnedFoldersViewId\);\r?\n\t\}/, '');
     if (source.includes('pdfPinnedFoldersViewId')) return source;
     return source
       .replace("import * as DOM from '../../../../base/browser/dom.js';", `import * as DOM from '../../../../base/browser/dom.js';
 import { pdfPinnedFoldersViewId } from './pdfPinnedFolders.js';`)
-      .replace('export class TreeViewPane extends ViewPane {', `export class TreeViewPane extends ViewPane {
-
-	protected override renderHeader(container: HTMLElement): void {
-		super.renderHeader(container);
-		container.classList.toggle('pdfutl-pinned-header', this.id === pdfPinnedFoldersViewId);
-	}`)
       .replace('identityProvider: new TreeViewIdentityProvider(),', `identityProvider: new TreeViewIdentityProvider(),
 			horizontalScrolling: this.id === pdfPinnedFoldersViewId ? false : undefined,`)
       .replace('interface ITreeExplorerTemplateData {', `interface ITreeExplorerTemplateData {
