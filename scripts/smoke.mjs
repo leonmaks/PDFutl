@@ -53,6 +53,9 @@ try {
     await workbench.locator('.tab').filter({ hasText: basename(files[0]) }).first().click();
     await verifyPdfMenus(workbench, await pdfFrame(workbench, basename(files[0])));
   } else if (searchOnly) {
+    for (const file of files) {
+      await workbench.locator('.tab').filter({ hasText: basename(file) }).first().waitFor();
+    }
     const tab = workbench.locator('.tab').filter({ hasText: basename(files[0]) }).first();
     await tab.click();
     const frame = await pdfFrame(workbench, basename(files[0]));
@@ -1810,7 +1813,7 @@ async function verifySearchWindow(workbench, frame, tab) {
   const rows = results.getByRole('button');
   await poll(async () => await field.evaluate(node => document.activeElement === node), 'The opened search field has focus');
   assert.equal(await popup.title(), `Find in ${basename(files[0])}`);
-  assert.equal(await popup.locator('.pdf-find-filename').getAttribute('title'), files[0]);
+  assert.equal(await popup.getByRole('img', { name: `Document path: ${files[0]}` }).getAttribute('title'), files[0]);
   assert.deepEqual(await window.evaluate(native => [native.isAlwaysOnTop(), native.isModal(), native.isResizable()]), [false, false, true]);
   const initialBounds = await window.evaluate(native => native.getBounds());
   await window.evaluate((native, bounds) => native.setBounds({
@@ -1820,6 +1823,23 @@ async function verifySearchWindow(workbench, frame, tab) {
     const bounds = await window.evaluate(native => native.getBounds());
     return bounds.x === initialBounds.x + 30 && bounds.width === initialBounds.width + 70;
   }, 'The floating window can be moved and resized');
+  const dragRegions = await popup.locator('.pdf-find-titlebar').evaluate(header => {
+    const bounds = header.getBoundingClientRect();
+    const filename = header.querySelector('.pdf-find-filename').getBoundingClientRect();
+    const close = header.querySelector('.pdf-find-close').getBoundingClientRect();
+    const y = bounds.top + bounds.height / 2;
+    return [bounds.left + 5, filename.left + filename.width / 2, bounds.left + bounds.width / 2,
+      close.left - 5, close.left + close.width / 2].map(x => {
+      let node = document.elementFromPoint(x, y);
+      while (header.contains(node)) {
+        const region = getComputedStyle(node).getPropertyValue('-webkit-app-region');
+        if (region === 'no-drag' || region === 'drag') return region;
+        node = node.parentElement;
+      }
+    });
+  });
+  assert.deepEqual(dragRegions, ['drag', 'drag', 'drag', 'drag', 'no-drag'],
+    'The entire title bar including the filename is draggable, with a clickable close button');
   await field.fill('LEDGER');
   await popup.getByText('1 of 3', { exact: true }).waitFor();
   await popup.screenshot({ path: join(run, 'find-window.png') });
@@ -1857,6 +1877,7 @@ async function verifySearchWindow(workbench, frame, tab) {
   await popup.getByText('1 of 3', { exact: true }).waitFor();
   await caseOption.uncheck();
   await poll(async () => await optionsButton.getAttribute('data-active') === 'false', 'The test restores the default case filter');
+  await popup.getByText('1 of 3', { exact: true }).waitFor();
   await field.press('Escape');
   await popup.getByRole('group', { name: 'Search options' }).waitFor({ state: 'hidden' });
   await field.press('Escape');
@@ -1881,7 +1902,7 @@ async function verifySearchWindow(workbench, frame, tab) {
   await workbench.keyboard.press('Control+f');
   const otherPopup = await awaitSearchWindow(otherFrame);
   assert.equal(await otherPopup.title(), `Find in ${basename(files[1])}`);
-  assert.equal(await otherPopup.locator('.pdf-find-filename').getAttribute('title'), files[1]);
+  assert.equal(await otherPopup.getByRole('img', { name: `Document path: ${files[1]}` }).getAttribute('title'), files[1]);
   await otherPopup.getByRole('button', { name: 'Close search' }).click();
   await poll(() => otherPopup.isClosed(), 'Closing search leaves the document open');
   await chooseMenubarAction(workbench, 'Edit', 'Find');

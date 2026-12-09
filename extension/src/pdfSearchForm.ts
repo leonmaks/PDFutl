@@ -34,7 +34,11 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
 
   const body = element('div', 'pdf-find-body');
   const form = element('form', 'pdf-find-form');
+  const queryLabel = element('div', 'pdf-find-query-label');
   const label = element('label', '', 'Find text');
+  const documentPath = element('span', 'pdf-find-document-path codicon codicon-info');
+  documentPath.setAttribute('role', 'img');
+  queryLabel.append(label, documentPath);
   const field = element('input');
   field.id = label.htmlFor = 'pdf-find-query';
   field.type = 'search';
@@ -70,7 +74,7 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
   options.setAttribute('aria-label', 'Search options');
   options.append(caseOption.label, wordOption.label, regexOption.label);
 
-  form.append(label, field, actions, options);
+  form.append(queryLabel, field, actions, options);
   const status = element('div', 'pdf-find-status');
   status.setAttribute('role', 'status');
   const results = element('ol', 'pdf-find-results');
@@ -210,7 +214,8 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
     setDocument(name: string, path: string) {
       container.ownerDocument.title = `Find in ${name}`;
       filename.textContent = name;
-      filename.title = path;
+      documentPath.title = path;
+      documentPath.setAttribute('aria-label', `Document path: ${path}`);
     },
     reset() {
       revision = 0;
