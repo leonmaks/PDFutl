@@ -8,8 +8,6 @@ import type { PdfStatusState } from './pdfStatusProtocol';
 
 import type { PdfSearchDraft, PdfSearchMessage, PdfSearchRequest, PdfSearchStep } from './pdfSearchProtocol';
 
-const keepCurrentView = { align: { x: 'keep', y: 'keep' } } as const;
-
 type SearchRun = { running: boolean; revealed: boolean; moves: PdfSearchStep[] };
 
 export type PdfSearchHandle = { open(): void; move(direction: 1 | -1): void; toggleComments(): void };
@@ -41,8 +39,12 @@ export function PdfSearch({ ref, children, fullscreen, pageComments, onToggleCom
   const goToResult = useCallback((hit: SearchHit, index: number) => {
     const bounds = hit.bounds && stage.pageRectToViewport(hit.page, hit.bounds);
     const { width, height } = stage.getViewportSize();
-    const visible = bounds && bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width && bounds.y + bounds.height <= height;
-    if (search.goToHit(index, visible ? keepCurrentView : undefined)) navigation.current.revealed = true;
+    // Omitted axes use the stage's nearest alignment instead of the search plugin's default arrival point.
+    const reveal = bounds ? { align: {
+      x: bounds.x >= 0 && bounds.x + bounds.width <= width ? 'keep' : undefined,
+      y: bounds.y >= 0 && bounds.y + bounds.height <= height ? 'keep' : undefined,
+    } } as const : undefined;
+    if (search.goToHit(index, reveal)) navigation.current.revealed = true;
   }, [search, stage]);
 
   const drainMoves = useCallback(() => {
@@ -150,7 +152,11 @@ export function PdfSearch({ ref, children, fullscreen, pageComments, onToggleCom
       const message = event.data;
       if (message?.type === 'pdfutl.searchSync') {
         setConnection({ active: message.active });
-        if (!message.active) ++selectionRequest.current;
+        if (!message.active || message.edit) ++selectionRequest.current;
+        if (message.edit) {
+          setRevision(message.edit.revision);
+          setDraft(message.edit.draft);
+        }
       } else if (message?.type === 'pdfutl.searchEdit') {
         ++selectionRequest.current;
         setRevision(message.revision);
@@ -188,6 +194,8 @@ export function PdfSearch({ ref, children, fullscreen, pageComments, onToggleCom
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [goToResult, move, onToggleComments, open, query, revision, search]);
+
+  useEffect(() => { postSearch({ type: 'pdfutl.searchReady' }); }, [postSearch]);
 
   const percent = Math.round(useStageState(state => state.zoomLevel) * 100);
   const page = useStageState(state => state.currentPageIndex) + 1;

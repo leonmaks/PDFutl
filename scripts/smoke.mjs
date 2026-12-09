@@ -62,6 +62,7 @@ try {
     await verifySearchWindow(workbench, frame, tab);
     await tab.click();
     const original = await pdfFrame(workbench, basename(files[0]));
+    await verifySearchScroll(original);
     await verifySearchPanel(original, tab);
     await verifySearchOptions(original);
     await closeSearch(original);
@@ -1548,6 +1549,78 @@ async function verifyPageIndicator(frame) {
   console.log('Status-bar page counter jumps on Enter, validates the page number and cancels with Escape');
 }
 
+async function verifySearchScroll(frame) {
+  const workbench = frame.page();
+  const preview = frame.locator('.preview');
+  const zoom = pdfZoomControls(workbench).getByRole('textbox', { name: 'Zoom percent' });
+  const initialZoom = await zoom.inputValue();
+  await zoom.fill('249');
+  await zoom.press('Enter');
+  await frame.locator('.preview[data-zoom-percent="249"]').waitFor();
+
+  const popup = await openPdfTools(frame);
+  const field = popup.getByRole('searchbox', { name: 'Find text' });
+  await field.fill('ledger');
+  await popup.getByText('1 of 3', { exact: true }).waitFor();
+  await popup.getByRole('list', { name: 'All matches' }).getByRole('button').nth(1).click();
+  await popup.getByText('2 of 3', { exact: true }).waitFor();
+
+  const owner = await app.browserWindow(workbench);
+  await owner.evaluate(native => native.focus());
+  const firstHit = frame.locator('[data-pdf-page="1"] .search-background > div > *').first();
+  function matchInset() {
+    return firstHit.evaluate(hit => {
+      const bounds = hit.getBoundingClientRect();
+      const stage = hit.closest('.stage').getBoundingClientRect();
+      return { x: bounds.left - stage.left, y: bounds.top - stage.top };
+    });
+  }
+  const vertical = frame.locator('.pdf-scrollbar[data-axis="y"]');
+  const verticalTrack = await vertical.boundingBox();
+  const verticalThumb = await vertical.locator('[data-embedpdf-scrollbar-thumb]').boundingBox();
+  assert.ok(verticalTrack && verticalThumb && verticalThumb.height < verticalTrack.height);
+  const currentY = Number(await vertical.getAttribute('aria-valuenow'));
+  const maxY = Number(await vertical.getAttribute('aria-valuemax'));
+  const desiredY = currentY + (await matchInset()).y - 64;
+  const thumbY = verticalTrack.y + verticalThumb.height / 2 + desiredY / maxY * (verticalTrack.height - verticalThumb.height);
+  const thumbX = verticalThumb.x + verticalThumb.width / 2;
+  await workbench.mouse.move(thumbX, verticalThumb.y + verticalThumb.height / 2);
+  await workbench.mouse.down();
+  await workbench.mouse.move(thumbX, thumbY, { steps: 8 });
+  await workbench.mouse.up();
+  await poll(async () => Math.abs((await matchInset()).y - 64) < 14, 'The first match is vertically visible before the horizontal test');
+
+  const scrollbar = frame.locator('.pdf-scrollbar[data-axis="x"]');
+  const track = await scrollbar.boundingBox();
+  const thumb = await scrollbar.locator('[data-embedpdf-scrollbar-thumb]').boundingBox();
+  assert.ok(track && thumb && thumb.width < track.width);
+  await workbench.mouse.move(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2);
+  await workbench.mouse.down();
+  await workbench.mouse.move(track.x + track.width - 2, thumb.y + thumb.height / 2, { steps: 8 });
+  await workbench.mouse.up();
+
+  await poll(async () => (await matchInset()).x < 0, 'Horizontal scrolling clips the first match');
+  const before = await readingPosition(frame);
+  await preview.focus();
+  await workbench.keyboard.press('Control+f');
+  await field.press('Shift+Enter');
+  await popup.getByText('1 of 3', { exact: true }).waitFor();
+  await poll(async () => (await matchInset()).x >= -0.5, 'Search reveals the horizontally clipped match');
+  const visible = await readingPosition(frame);
+  assert.equal(visible.y, before.y, 'Showing a match clipped horizontally leaves the vertical view in place');
+
+  await field.press('Enter');
+  await popup.getByText('2 of 3', { exact: true }).waitFor();
+  assert.deepEqual(await readingPosition(frame), visible, 'Enter leaves a fully visible match in place at 249%');
+  await field.press('Shift+Enter');
+  await popup.getByText('1 of 3', { exact: true }).waitFor();
+  assert.deepEqual(await readingPosition(frame), visible, 'Shift+Enter leaves a fully visible match in place at 249%');
+  await closeSearch(frame);
+  await zoom.fill(initialZoom);
+  await zoom.press('Enter');
+  console.log('Search keeps visible matches in place at 249% and scrolls the clipped axis only');
+}
+
 async function verifySearchPanel(frame, nativeTab) {
   const workbench = frame.page();
   const preview = frame.locator('.preview');
@@ -1813,7 +1886,9 @@ async function verifySearchWindow(workbench, frame, tab) {
   const rows = results.getByRole('button');
   await poll(async () => await field.evaluate(node => document.activeElement === node), 'The opened search field has focus');
   assert.equal(await popup.title(), `Find in ${basename(files[0])}`);
-  assert.equal(await popup.getByRole('img', { name: `Document path: ${files[0]}` }).getAttribute('title'), files[0]);
+  assert.equal(await popup.locator('.pdf-find-titlebar').getAttribute('title'), files[0]);
+  assert.equal(await popup.locator('.pdf-find-document-path').count(), 0);
+  assert.equal(await popup.locator('.pdf-find-path').textContent(), files[0]);
   assert.deepEqual(await window.evaluate(native => [native.isAlwaysOnTop(), native.isModal(), native.isResizable()]), [false, false, true]);
   const initialBounds = await window.evaluate(native => native.getBounds());
   await window.evaluate((native, bounds) => native.setBounds({
@@ -1870,6 +1945,21 @@ async function verifySearchWindow(workbench, frame, tab) {
   await popup.getByText('3 of 3', { exact: true }).waitFor();
   await frame.locator('.preview[data-current-page="2"]').waitFor();
   assert.equal(await rows.last().getAttribute('aria-current'), 'true');
+  await rows.first().press('Enter');
+  await popup.getByText('2 of 3', { exact: true }).waitFor();
+  assert.ok(await rows.nth(1).evaluate(row => document.activeElement === row));
+  await popup.keyboard.press('Enter');
+  await popup.getByText('3 of 3', { exact: true }).waitFor();
+  await frame.locator('.preview[data-current-page="2"]').waitFor();
+  assert.ok(await rows.last().evaluate(row => document.activeElement === row));
+  await popup.keyboard.press('Enter');
+  await popup.getByText('1 of 3', { exact: true }).waitFor();
+  await popup.keyboard.press('Shift+Enter');
+  await popup.getByText('3 of 3', { exact: true }).waitFor();
+  assert.ok(await rows.last().evaluate(row => document.activeElement === row));
+  await field.press('Shift+Enter');
+  await popup.getByText('2 of 3', { exact: true }).waitFor();
+  assert.ok(await field.evaluate(node => document.activeElement === node));
   const optionsButton = popup.getByRole('button', { name: 'Search options' });
   const caseOption = popup.getByRole('checkbox', { name: 'Match case' });
   await optionsButton.click();
@@ -1895,21 +1985,62 @@ async function verifySearchWindow(workbench, frame, tab) {
   const otherTab = workbench.locator('.tab').filter({ hasText: basename(files[1]) }).first();
   await owner.evaluate(native => native.focus());
   await otherTab.click();
-  await poll(() => popup.isClosed(), 'Switching away closes a search whose PDF is no longer visible');
+  await poll(async () => await popup.title() === `Find in ${basename(files[1])}`, 'The open search follows the active PDF tab');
+  await popup.getByText('1 of 1', { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), 'LEDGER');
+  assert.equal(await popup.locator('.pdf-find-titlebar').getAttribute('title'), files[1]);
+  assert.equal(await owner.evaluate(native => native.isFocused()), true, 'Following the current PDF leaves the main window focused');
   const otherFrame = await pdfFrame(workbench, basename(files[1]));
   await waitForImage(otherFrame.locator('[data-pdf-page="1"]'));
   await otherTab.focus();
   await workbench.keyboard.press('Control+f');
-  const otherPopup = await awaitSearchWindow(otherFrame);
-  assert.equal(await otherPopup.title(), `Find in ${basename(files[1])}`);
-  assert.equal(await otherPopup.getByRole('img', { name: `Document path: ${files[1]}` }).getAttribute('title'), files[1]);
-  await otherPopup.getByRole('button', { name: 'Close search' }).click();
-  await poll(() => otherPopup.isClosed(), 'Closing search leaves the document open');
+  await poll(async () => await window.evaluate(native => native.isFocused()), 'Ctrl+F raises the same popup on the new PDF');
+  assert.equal(await awaitSearchWindow(otherFrame), popup);
+  await verifySearchAcrossWindows(workbench, popup, window);
+  await popup.getByRole('button', { name: 'Close search' }).click();
+  await poll(() => popup.isClosed(), 'Closing search leaves the document open');
   await chooseMenubarAction(workbench, 'Edit', 'Find');
   const menuPopup = await awaitSearchWindow(otherFrame);
   assert.equal(await menuPopup.title(), `Find in ${basename(files[1])}`);
   await closeSearch(otherFrame);
   console.log('The search window moves, resizes, stays behind the owner when focused there, and returns with Ctrl+F');
+}
+
+async function verifySearchAcrossWindows(workbench, popup, searchWindow) {
+  const file = join(run, 'another-window.pdf');
+  await copyFile(files[1], file);
+  const owner = await app.browserWindow(workbench);
+  await owner.evaluate(native => native.focus());
+  const opened = app.waitForEvent('window');
+  await workbench.keyboard.press('Control+Shift+n');
+  const secondWorkbench = await opened;
+  const secondNative = await app.browserWindow(secondWorkbench);
+  try {
+    await popup.getByText('No PDF selected', { exact: true }).waitFor();
+    assert.equal(await popup.getByRole('searchbox').inputValue(), 'LEDGER');
+    await app.evaluate(({ dialog }, path) => {
+      globalThis.pdfutlSearchOpenDialog = dialog.showOpenDialog;
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, file);
+    try {
+      await secondWorkbench.keyboard.press('Control+o');
+      const frame = await pdfFrame(secondWorkbench, basename(file));
+      await waitForImage(frame.locator('[data-pdf-page="1"]'));
+      await poll(async () => await popup.title() === `Find in ${basename(file)}`, 'The same popup follows a PDF in another workbench window');
+      await popup.getByText('1 of 1', { exact: true }).waitFor();
+      assert.equal(await popup.locator('.pdf-find-titlebar').getAttribute('title'), file);
+      await frame.locator('.preview').focus();
+      await secondWorkbench.keyboard.press('Control+f');
+      await poll(async () => await searchWindow.evaluate(native => native.isFocused()), 'Ctrl+F in another window raises the same popup');
+      assert.equal(app.windows().length, 3);
+      await owner.evaluate(native => native.focus());
+      await poll(async () => await popup.title() === `Find in ${basename(files[1])}`, 'Focusing the first workbench restores its PDF as the search target');
+    } finally {
+      await app.evaluate(({ dialog }) => { dialog.showOpenDialog = globalThis.pdfutlSearchOpenDialog; });
+    }
+  } finally {
+    await secondNative.evaluate(native => native.close());
+  }
 }
 
 async function verifyEditorToolbar(workbench, frame, file) {

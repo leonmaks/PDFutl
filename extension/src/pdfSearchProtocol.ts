@@ -20,12 +20,15 @@ export interface PdfSearchState {
   readonly matches: readonly PdfSearchMatch[];
 }
 
+export type PdfSearchEdit = Pick<PdfSearchState, 'draft' | 'revision'>;
+
 export type PdfSearchRequest =
-  | { type: 'pdfutl.searchSync'; active: boolean }
-  | { type: 'pdfutl.searchEdit'; draft: PdfSearchDraft; revision: number }
+  | { type: 'pdfutl.searchSync'; active: boolean; edit?: PdfSearchEdit }
+  | ({ type: 'pdfutl.searchEdit' } & PdfSearchEdit)
   | { type: 'pdfutl.searchMove'; step: PdfSearchStep }
   | { type: 'pdfutl.searchSelect'; index: number; revision: number };
 
 export type PdfSearchMessage =
   | { type: 'pdfutl.openSearch' }
+  | { type: 'pdfutl.searchReady' }
   | { type: 'pdfutl.searchState'; state: PdfSearchState };

@@ -461,26 +461,33 @@ function preparePdfEditorToolbar() {
   ));
   patchCodeOssSource('workbench/browser/actions/windowActions.ts', source => {
     const anchor = "import { togglePdfFullscreen } from './pdfFullscreen.js';";
-    return source.includes('pdfEditorStatus.js') ? source : source.replace(anchor, `${anchor}
-import '../parts/editor/pdfEditorStatus.js';`);
+    const missing = ['pdfEditorStatus', 'pdfSearchWindow']
+      .filter(file => !source.includes(`../parts/editor/${file}.js`));
+    return source.replace(anchor, [anchor, ...missing.map(file => `import '../parts/editor/${file}.js';`)].join('\n'));
   });
-  patchCodeOssSource('workbench/contrib/webviewPanel/browser/webviewEditor.ts', source => {
-    const current = source
+  patchCodeOssSource('workbench/contrib/webviewPanel/browser/webviewEditor.ts', source =>
+    source
       .replace(/^import \{ listenForPdf(?:EditorTypeMenu|ZoomStatus) \}.*\r?\n/gm, '')
-      .replace(/^\s*this\._webviewVisibleDisposables\.add\(this\.pdfInstantiationService\.invokeFunction\(listenForPdf(?:EditorTypeMenu|ZoomStatus), input, this\.group\)\);\r?\n/gm, '\n');
-    if (current.includes('listenForPdfSearchWindow')) return current;
-    const anchor = "import { EditorPane } from '../../../browser/parts/editor/editorPane.js';";
-    return current.replace(anchor, `${anchor}
-import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { listenForPdfSearchWindow } from '../../../browser/parts/editor/pdfSearchWindow.js';`)
-      .replace('@ITelemetryService telemetryService: ITelemetryService,', `@ITelemetryService telemetryService: ITelemetryService,
-		@IInstantiationService private readonly pdfInstantiationService: IInstantiationService,`)
-      .replace('this._webviewVisibleDisposables.add(this.trackFocus(input.webview));',
-        `this._webviewVisibleDisposables.add(this.trackFocus(input.webview));
-		if (input.viewType === 'pdfutl.viewer') {
-			this._webviewVisibleDisposables.add(this.pdfInstantiationService.invokeFunction(listenForPdfSearchWindow, input, this.group));
-		}`);
-  });
+      .replace(/^\s*this\._webviewVisibleDisposables\.add\(this\.pdfInstantiationService\.invokeFunction\(listenForPdf(?:EditorTypeMenu|ZoomStatus), input, this\.group\)\);\r?\n/gm, '\n')
+      .replace(/^import \{ listenForPdfSearchWindow \}.*\r?\n/gm, '')
+      .replace(/^import \{ IInstantiationService \} from '\.\.\/\.\.\/\.\.\/\.\.\/platform\/instantiation\/common\/instantiation\.js';\r?\n/gm, '')
+      .replace(/^\s*@IInstantiationService private readonly pdfInstantiationService: IInstantiationService,\r?\n/gm, '')
+      .replace(/\r?\n\t\tif \(input\.viewType === 'pdfutl\.viewer'\) \{\s*this\._webviewVisibleDisposables\.add\(this\.pdfInstantiationService\.invokeFunction\(listenForPdfSearchWindow, input, this\.group\)\);\s*\}/g, ''));
+
+  const cursorResult = 'Promise<{ readonly point: IPoint; readonly display: IRectangle; readonly workArea: IRectangle';
+  const windowCursorResult = `${cursorResult}; readonly contentBounds?: IRectangle }>`;
+  patchCodeOssSource('platform/native/common/native.ts', source => source.replace(
+    `getCursorScreenPoint(): ${cursorResult} }>`,
+    `getCursorScreenPoint(options?: INativeHostOptions): ${windowCursorResult}`,
+  ));
+  patchCodeOssSource('platform/native/electron-main/nativeHostMainService.ts', source => source.replace(
+    `async getCursorScreenPoint(windowId: number | undefined): ${cursorResult} }> {`,
+    `async getCursorScreenPoint(windowId: number | undefined, options?: INativeHostOptions): ${windowCursorResult} {`,
+  ).replace('return { point, display: display.bounds, workArea: display.workArea };', [
+    'const contentBounds = options?.targetWindowId === undefined ? undefined',
+    '\t\t\t: this.windowById(options.targetWindowId, windowId)?.win?.getContentBounds();',
+    '\t\treturn { point, display: display.bounds, workArea: display.workArea, contentBounds };',
+  ].join('\n')));
 }
 
 function preparePdfFullscreen() {

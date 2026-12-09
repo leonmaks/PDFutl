@@ -1,4 +1,4 @@
-import type { PdfSearchRequest, PdfSearchState } from './pdfSearchProtocol.js';
+import type { PdfSearchEdit, PdfSearchRequest, PdfSearchState } from './pdfSearchProtocol.js';
 
 export function createPdfSearchForm(container: HTMLElement, send: (message: PdfSearchRequest) => void, close: () => void) {
   const document = globalThis.document;
@@ -29,16 +29,15 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
   const caption = element('span', 'pdf-find-document');
   const filename = element('span', 'pdf-find-filename');
   const closeButton = button('pdf-find-close', '×', 'Close search');
+  const documentPath = element('span', 'pdf-find-path');
+  documentPath.setAttribute('role', 'tooltip');
+  documentPath.hidden = true;
   caption.append(element('span', '', 'Find in'), filename);
-  header.append(caption, closeButton);
+  header.append(caption, closeButton, documentPath);
 
   const body = element('div', 'pdf-find-body');
   const form = element('form', 'pdf-find-form');
-  const queryLabel = element('div', 'pdf-find-query-label');
   const label = element('label', '', 'Find text');
-  const documentPath = element('span', 'pdf-find-document-path codicon codicon-info');
-  documentPath.setAttribute('role', 'img');
-  queryLabel.append(label, documentPath);
   const field = element('input');
   field.id = label.htmlFor = 'pdf-find-query';
   field.type = 'search';
@@ -74,7 +73,7 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
   options.setAttribute('aria-label', 'Search options');
   options.append(caseOption.label, wordOption.label, regexOption.label);
 
-  form.append(queryLabel, field, actions, options);
+  form.append(label, field, actions, options);
   const status = element('div', 'pdf-find-status');
   status.setAttribute('role', 'status');
   const results = element('ol', 'pdf-find-results');
@@ -115,12 +114,15 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
     countText.textContent = '0 of 0';
   }
 
+  function readDraft() {
+    return { query: field.value, matchCase: matchCase.checked, wholeWord: wholeWord.checked, regex: regex.checked };
+  }
+
   function edit() {
-    const draft = { query: field.value, matchCase: matchCase.checked, wholeWord: wholeWord.checked, regex: regex.checked };
-    ++revision;
+    const draft = readDraft();
     clearResults();
     status.textContent = draft.query ? 'Searching…' : '';
-    send({ type: 'pdfutl.searchEdit', draft, revision });
+    send({ type: 'pdfutl.searchEdit', draft, revision: ++revision });
   }
 
   function update(state: PdfSearchState) {
@@ -132,6 +134,7 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
     }
     revision = state.revision;
     field.disabled = false;
+    optionsToggle.disabled = false;
     if (field.value !== draft.query) field.value = draft.query;
     if (focusPending) focus();
     matchCase.checked = draft.matchCase;
@@ -183,8 +186,8 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
   form.addEventListener('submit', event => event.preventDefault());
   previous.addEventListener('click', () => send({ type: 'pdfutl.searchMove', step: -1 }));
   next.addEventListener('click', () => send({ type: 'pdfutl.searchMove', step: 1 }));
-  count.addEventListener('click', () => showResults(results.hidden));
-  optionsToggle.addEventListener('click', () => showOptions(options.hidden));
+  count.addEventListener('click', () => showResults(Boolean(results.hidden)));
+  optionsToggle.addEventListener('click', () => showOptions(Boolean(options.hidden)));
   results.addEventListener('click', event => {
     const row = (event.target as Element).closest<HTMLElement>('[data-index]');
     if (row) send({ type: 'pdfutl.searchSelect', index: Number(row.dataset.index), revision });
@@ -202,6 +205,13 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
       else if (!results.hidden && rows.length) showResults(false);
       else { close(); return; }
       field.focus();
+    } else if (!event.ctrlKey && event.key === 'Enter' &&
+        event.target instanceof HTMLButtonElement && results.contains(event.target)) {
+      event.preventDefault();
+      const step = event.shiftKey ? -1 : 1;
+      const index = (Number(event.target.dataset.index) + step + rows.length) % rows.length;
+      rows[index].focus();
+      send({ type: 'pdfutl.searchSelect', index, revision });
     } else if (!event.ctrlKey && (event.key === 'F3' || (event.key === 'Enter' && event.target === field))) {
       event.preventDefault();
       send({ type: 'pdfutl.searchMove', step: event.shiftKey ? -1 : event.key === 'Enter' ? 'enter' : 1 });
@@ -211,21 +221,22 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
 
   return {
     focus, update,
-    setDocument(name: string, path: string) {
-      container.ownerDocument.title = `Find in ${name}`;
-      filename.textContent = name;
-      documentPath.title = path;
-      documentPath.setAttribute('aria-label', `Document path: ${path}`);
+    header, closeButton,
+    showPath(visible: boolean) {
+      documentPath.hidden = !visible || !documentPath.textContent;
     },
-    reset() {
-      revision = 0;
-      field.value = '';
-      field.disabled = true;
-      matchCase.checked = wholeWord.checked = regex.checked = false;
-      status.textContent = '';
+    setDocument(target: { name: string; path: string } | undefined, carryQuery: boolean): PdfSearchEdit | undefined {
+      container.ownerDocument.title = target ? `Find in ${target.name}` : 'Find in PDF';
+      filename.textContent = target?.name ?? 'PDF';
+      header.title = documentPath.textContent = target?.path ?? '';
+      documentPath.hidden = true;
+      const transferred = carryQuery ? { draft: readDraft(), revision: ++revision } : undefined;
+      field.disabled = optionsToggle.disabled = true;
+      status.textContent = !target ? 'No PDF selected' : transferred?.draft.query ? 'Searching…' : '';
       showOptions(false);
       showResults(true);
       clearResults();
+      return transferred;
     },
   };
 }

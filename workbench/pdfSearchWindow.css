@@ -15,6 +15,7 @@
 }
 
 .pdf-find-titlebar {
+	position: relative;
 	display: flex;
 	flex: none;
 	align-items: center;
@@ -48,6 +49,20 @@
 	font-size: 19px;
 }
 
+.pdf-find-path {
+	position: absolute;
+	z-index: 1;
+	top: calc(100% + 2px);
+	inset-inline: 8px;
+	padding: 5px 8px;
+	border: 1px solid var(--vscode-editorHoverWidget-border, #454545);
+	border-radius: 3px;
+	background: var(--vscode-editorHoverWidget-background, var(--vscode-editor-background));
+	color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground));
+	overflow-wrap: anywhere;
+	pointer-events: none;
+}
+
 .pdf-find-body {
 	display: flex;
 	flex: 1;
@@ -64,13 +79,7 @@
 	gap: 6px;
 }
 
-.pdf-find-query-label {
-	grid-column: 1 / -1;
-	display: flex;
-	align-items: center;
-	gap: 6px;
-}
-.pdf-find-document-path { color: var(--vscode-descriptionForeground); }
+.pdf-find-form > label { grid-column: 1 / -1; }
 .pdf-find-form > input {
 	box-sizing: border-box;
 	min-width: 0;
