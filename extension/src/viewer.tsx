@@ -7,7 +7,7 @@ import { Scrollbar, Stage, stagePlugin, useStage } from '@embedpdf/react/stage';
 import { RenderLayer, renderPlugin } from '@embedpdf/react/render';
 import { SearchLayer, searchPlugin } from '@embedpdf/react/search';
 import { SelectionClipboard, SelectionLayer, selectionPlugin } from '@embedpdf/react/selection';
-import { AnnotationLayer, annotationPlugin } from '@embedpdf/react/annotation';
+import { annotationKey, AnnotationLayer, annotationPlugin } from '@embedpdf/react/annotation';
 import { historyPlugin } from '@embedpdf/react/history';
 import { interactionPlugin } from '@embedpdf/react/interaction';
 import { outlinePlugin, useOutline } from '@embedpdf/react/outline';
@@ -17,7 +17,7 @@ import type { HostMessage, ViewerMessage } from './protocol';
 import type { PdfSearchMessage } from './pdfSearchProtocol';
 import { clampPdfZoom, type PdfStatusState } from './pdfStatusProtocol';
 import { PdfSearch, type PdfSearchHandle } from './pdfSearch';
-import { PageComments, PdfAnnotationOverlay, usePdfAnnotations } from './pdfAnnotations';
+import { documentCommentRows, PageComments, PdfAnnotationOverlay, usePdfAnnotations } from './pdfAnnotations';
 import './viewer.css';
 
 type SavedPdfView = Pick<StageViewState, 'pageIndex' | 'anchor' | 'zoom'> & { version: 1; user?: string };
@@ -85,7 +85,9 @@ async function restoreOtherEditors(
         { identity: { userId: editor, displayName: editor } });
       try {
         for (const edit of group) {
-          await document.page(edit.ref.page).annotations.update(edit.ref, { contents: edit.contents });
+          const annotations = document.page(edit.ref.page).annotations;
+          if (edit.removed) await annotations.delete(edit.ref);
+          else await annotations.update(edit.ref, { contents: edit.contents });
         }
         bytes = Uint8Array.from(await document.download({ mode: 'incremental' })).buffer;
         for (const edit of group) restored.add(edit);
@@ -258,6 +260,28 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
     pendingAnnotation.current = { id: message.id, resolve, reject };
     bridge.postMessage(message);
   }));
+  const [commentsSubscription, setCommentsSubscription] = useState<{ active: boolean }>();
+  const { threads, datesFor, restoring, open: openComment, clearCard } = annotations;
+  const cardOpen = Boolean(annotations.card);
+  useEffect(() => {
+    if (commentsSubscription?.active && !restoring) {
+      bridge.postMessage({ type: 'pdfutl.commentsState', state: { rows: documentCommentRows(threads, datesFor), cardOpen } });
+    }
+  }, [commentsSubscription, threads, datesFor, restoring, cardOpen]);
+  useLayoutEffect(() => {
+    function select(event: MessageEvent<HostMessage>) {
+      const message = event.data;
+      if (message?.type === 'pdfutl.dismissComment') { clearCard(); return; }
+      if (message?.type !== 'pdfutl.commentSelect') return;
+      for (const thread of threads) {
+        const item = [thread.root, ...thread.replies].find(item => annotationKey(item.ref) === message.key);
+        if (item?.contents?.trim()) { openComment(item, true); return; }
+      }
+    }
+    window.addEventListener('message', select);
+    return () => window.removeEventListener('message', select);
+  }, [threads, openComment, clearCard]);
+
   const toggleComments = useCallback(() => setCommentsOpen(value => !value), []);
   const closeComments = useCallback(() => setCommentsOpen(false), []);
   const postSearch = useCallback((message: PdfSearchMessage) => bridge.postMessage(message), []);
@@ -267,6 +291,12 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
   useEffect(() => {
     const dispose = (event: MessageEvent<HostMessage>) => {
       switch (event.data?.type) {
+        case 'openDocumentComments':
+          bridge.postMessage({ type: 'pdfutl.openComments' });
+          return;
+        case 'pdfutl.commentsSync':
+          setCommentsSubscription({ active: event.data.active });
+          return;
         case 'focusFind':
           window.focus();
           search.current?.open();
@@ -299,9 +329,19 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
       }
     };
     window.addEventListener('message', dispose);
+    function commentsShortcut(event: KeyboardEvent) {
+      if (event.code !== 'KeyM' || !event.ctrlKey || !event.altKey || event.shiftKey || event.metaKey ||
+          event.isComposing || event.getModifierState('AltGraph')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) bridge.postMessage({ type: 'pdfutl.openComments' });
+    }
+    window.addEventListener('keydown', commentsShortcut, true);
+    bridge.postMessage({ type: 'pdfutl.commentsReady' });
     bridge.postMessage({ type: 'opened' });
     return () => {
       window.removeEventListener('message', dispose);
+      window.removeEventListener('keydown', commentsShortcut, true);
       pendingAnnotation.current?.reject(new Error('The PDF view was closed.'));
       pendingAnnotation.current = undefined;
     };

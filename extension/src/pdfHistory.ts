@@ -134,7 +134,16 @@ export class PdfHistory implements vscode.TimelineProvider, vscode.Disposable {
         const key = `${highlight.pageObjectNumber}:${highlight.name}`;
         if (!record.updatesHighlight || highlights.has(key)) highlights.set(key, highlight);
       }
-      if (record.commentEdit) commentEdits.set(pdfCommentKey(record.commentEdit.ref), record.commentEdit);
+      if (record.commentEdit) {
+        const edit = record.commentEdit;
+        const key = pdfCommentKey(edit.ref);
+        const timestamp = new Date(record.timestamp).toISOString();
+        const commentDates = edit.commentDates ?? {
+          created: record.activity.kind === 'comment' ? timestamp : commentEdits.get(key)?.commentDates?.created ?? null,
+          edited: record.activity.kind === 'commentEdited' ? timestamp : null,
+        };
+        commentEdits.set(key, { ...edit, commentDates });
+      }
     }
     return { highlights: [...highlights.values()], commentEdits: [...commentEdits.values()] };
   }
@@ -275,7 +284,7 @@ export class PdfHistory implements vscode.TimelineProvider, vscode.Disposable {
       const activity = reverted ? originals.get(event.operationId) : event;
       if (!activity) return [];
       const isComment = activity.kind !== 'highlight';
-      const action = activity.kind === 'commentEdited' ? 'Comment edited' : isComment ? 'Comment added' : 'Highlight added';
+      const action = activity.kind === 'commentDeleted' ? 'Comment deleted' : activity.kind === 'commentEdited' ? 'Comment edited' : isComment ? 'Comment added' : 'Highlight added';
       const eventName = reverted ? `Undo · ${action}` : action;
       const page = `Page ${activity.fragment.pageIndex + 1}`;
       const label = isComment ? `${eventName} · ${activity.comment.replace(/\s+/g, ' ')}` : eventName;

@@ -202,3 +202,7 @@
 	.pdf-find-form { grid-template-columns: minmax(0, 1fr); }
 	.pdf-find-actions { flex-wrap: wrap; }
 }
+
+.pdf-comment-result .pdf-comment-body, .pdf-comment-result .pdf-comment-dates { grid-column: 1 / -1; }
+.pdf-comment-body { white-space: pre-wrap; }
+.pdf-comment-dates { color: var(--vscode-descriptionForeground); }

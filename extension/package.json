@@ -2,7 +2,7 @@
   "name": "pdfutl-viewer",
   "displayName": "PDF Viewer",
   "publisher": "pdfutl",
-  "version": "0.1.3",
+  "version": "0.1.9",
   "engines": { "vscode": "^1.105.0" },
   "main": "./dist/host.cjs",
   "activationEvents": ["onStartupFinished", "onCustomEditor:pdfutl.viewer"],
@@ -23,6 +23,7 @@
       { "command": "pdfutl.zoomOut", "title": "PDF Zoom Out", "enablement": "activeCustomEditorId == pdfutl.viewer" },
       { "command": "pdfutl.actualSize", "title": "PDF Actual Size (100%)", "enablement": "activeCustomEditorId == pdfutl.viewer" },
       { "command": "pdfutl.fitPage", "title": "Fit PDF Page", "enablement": "activeCustomEditorId == pdfutl.viewer" },
+      { "command": "pdfutl.openDocumentComments", "title": "Show All PDF Comments", "enablement": "activeCustomEditorId == pdfutl.viewer" },
       { "command": "pdfutl.addComment", "title": "Add PDF Comment", "enablement": "activeCustomEditorId == pdfutl.viewer" },
       { "command": "pdfutl.highlightSelection", "title": "Highlight PDF Selection", "enablement": "activeCustomEditorId == pdfutl.viewer" },
       { "command": "pdfutl.togglePageComments", "title": "Toggle PDF Page Comments" },
@@ -52,6 +53,7 @@
     },
     "keybindings": [
       { "command": "pdfutl.find", "key": "ctrl+f", "when": "activeCustomEditorId == pdfutl.viewer" },
+      { "command": "pdfutl.openDocumentComments", "key": "ctrl+alt+m", "when": "activeCustomEditorId == pdfutl.viewer" },
       { "command": "pdfutl.goToPage", "key": "ctrl+g", "when": "activeCustomEditorId == pdfutl.viewer" },
       { "command": "pdfutl.togglePageComments", "key": "ctrl+shift+m", "when": "activeCustomEditorId == pdfutl.viewer" }
     ],

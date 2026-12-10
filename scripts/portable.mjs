@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
-import { defaultSettings, electronVersion, productDisplay, root } from './code-oss.mjs';
+import { defaultSettings, electronArchiveHashes, electronVersion, productDisplay, root } from './code-oss.mjs';
 import { includePortableDependencyFile } from './portable-dependencies.mjs';
 
 const targets = {
@@ -15,13 +15,13 @@ const targets = {
     name: 'windows-x64',
     binary: 'PDFutl.exe',
     format: 'zip',
-    sha256: '2ba6223afa9121f42831fefe92c434334907540165294fc56697449d12e7cfe9',
+    sha256: electronArchiveHashes['win32-x64'],
   },
   linux: {
     name: 'linux-x64',
     binary: 'pdfutl',
     format: 'tar.gz',
-    sha256: 'e1d077c7a087d7e344350ea0c5cd2b7dc5af3d9bf7979474f38e0fc1a560b875',
+    sha256: electronArchiveHashes['linux-x64'],
   },
 };
 const target = targets[process.platform];

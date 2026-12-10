@@ -71,6 +71,7 @@ MenuRegistry.appendMenuItem(MenuId.MenubarMainMenu, {
 });
 addCommand(annotationsMenu, 'pdfutl.highlightSelection', localize('pdfutl.highlightSelection', "&&Highlight Selection"), '1_markup', 1);
 addCommand(annotationsMenu, 'pdfutl.addComment', localize('pdfutl.addComment', "Add &&Comment"), '1_markup', 2);
+addCommand(annotationsMenu, 'pdfutl.openDocumentComments', localize('pdfutl.allComments', "All Document C&&omments"), '2_views', 2);
 addCommand(annotationsMenu, 'pdfutl.togglePageComments', localize('pdfutl.pageComments', "Comments on Current &&Page"), '2_views', 1);
 
 const diagnosticsMenu = new MenuId('PdfutlMenubarDiagnosticsMenu');

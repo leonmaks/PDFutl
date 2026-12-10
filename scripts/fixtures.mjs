@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { root } from './code-oss.mjs';
 
-function testPdf(linesByPage, includeOutline = false) {
+function testPdf(linesByPage, includeOutline = false, includeNote = false) {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     `<< /Type /Pages /Count ${linesByPage.length} /Kids [${linesByPage.map((_, index) => `${4 + index * 2} 0 R`).join(' ')}] >>`,
@@ -24,6 +24,11 @@ function testPdf(linesByPage, includeOutline = false) {
       `<< /Title (Ledger detail) /Parent ${section} 0 R /A << /S /GoTo /D /Detail >> >>`,
     );
   }
+  if (includeNote) {
+    objects[3] = objects[3].replace('/MediaBox', '/Annots [' + (objects.length + 1) + ' 0 R] /MediaBox');
+    objects.push('<< /Type /Annot /Subtype /Text /Rect [36 480 56 500] /P 4 0 R /NM (native-note) ' +
+      '/T (Reviewer) /Contents (Original sticky note) /CreationDate (D:20260109103000Z) /M (D:20260115144500Z) >>');
+  }
   let pdf = '%PDF-1.7\n';
   const offsets = objects.map((object, index) => {
     const offset = Buffer.byteLength(pdf);
@@ -37,12 +42,12 @@ function testPdf(linesByPage, includeOutline = false) {
   return pdf;
 }
 
-export async function makeFixtures(folder = join(root, '.smoke', 'documents')) {
+export async function makeFixtures(folder = join(root, '.smoke', 'documents'), { includeNote = false } = {}) {
   await mkdir(folder, { recursive: true });
   const files = [join(folder, 'Review A.pdf'), join(folder, 'Review B.pdf')];
   await Promise.all([
     writeFile(files[0], testPdf([['LEDGER annual review', 'Second LEDGER result'], ['Third LEDGER detail']], true)),
-    writeFile(files[1], testPdf([['Reference document', 'LEDGER on the right']])),
+    writeFile(files[1], testPdf([['Reference document', 'LEDGER on the right']], false, includeNote)),
   ]);
   return files;
 }

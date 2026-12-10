@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { Anchored, useProjectorBinding, type AnchorTarget } from '@embedpdf/react/anchored';
 import {
   annotationKey, useAnnotation, useAnnotationAnchor, useAnnotationState, useCommentThreads,
@@ -8,7 +8,9 @@ import { usePageList } from '@embedpdf/react/runtime';
 import { useHistory } from '@embedpdf/react/history';
 import { SelectionMenu, useSelection } from '@embedpdf/react/selection';
 import { useStage, useStageState } from '@embedpdf/react/stage';
-import { pdfCommentKey, type SavedPdfCommentEdit, type SavedPdfHighlight } from './pdfAnnotationActivity';
+import { formatPdfTimelineDate } from './pdfTimelineDate';
+import type { PdfCommentRow } from './pdfCommentsProtocol';
+import { pdfCommentKey, type CommentDates, type SavedPdfCommentEdit, type SavedPdfHighlight } from './pdfAnnotationActivity';
 import type { ViewerMessage } from './protocol';
 
 const colors = [
@@ -20,12 +22,17 @@ const colors = [
 type Markup = Extract<Annotation, { subtype: 'highlight' }>;
 type Card = { anchor: AnchorTarget } | { ref: AnnotationRef };
 type AnnotationMessage = Extract<ViewerMessage, { type: 'annotationSaved' }>;
-type UndoEntry = { id: string; previousEditor?: { key: string; name?: string } };
+type UndoEntry = { id: string; previousEditor?: { key: string; name?: string; dates?: CommentDates } };
 type CommentThread = ReturnType<typeof useCommentThreads>[number];
 const markKey = (page: number, name: string) => `${page}:${name}`;
 const hasText = (item: Annotation) => Boolean(item.contents?.trim());
 const hasComment = (thread: CommentThread) => hasText(thread.root) || thread.replies.some(hasText);
 const authorOf = (item: Annotation) => item.author || item.createdBy || 'Unknown author';
+
+function formatDate(value: string | null) {
+  const time = value ? Date.parse(value) : NaN;
+  return Number.isFinite(time) ? formatPdfTimelineDate(time) : '—';
+}
 
 function isolateCardWheel(card: HTMLElement | null) {
   if (!card) return;
@@ -113,6 +120,21 @@ export function usePdfAnnotations(
   const threads = useCommentThreads();
   const profileMarks = useRef(new Set(highlights.map(item => markKey(item.pageObjectNumber, item.name))));
   const [lastEditors, setLastEditors] = useState(() => new Map(edits.map(edit => [pdfCommentKey(edit.ref), edit.editor])));
+  const [dates, setDates] = useState(() => {
+    const saved = new Map<string, CommentDates>();
+    for (const mark of highlights) if (mark.commentDates) saved.set(markKey(mark.pageObjectNumber, mark.name), mark.commentDates);
+    for (const edit of edits) if (edit.commentDates) saved.set(pdfCommentKey(edit.ref), edit.commentDates);
+    return saved;
+  });
+  const dateKey = useCallback((item: Annotation) => item.nm && profileMarks.current.has(markKey(item.page.objectNumber, item.nm))
+    ? markKey(item.page.objectNumber, item.nm) : pdfCommentKey(item.ref), []);
+  const datesFor = useCallback((item: Annotation): CommentDates => {
+    const saved = dates.get(dateKey(item));
+    return {
+      created: saved?.created ?? item.createdAt,
+      edited: saved ? saved.edited : item.modifiedAt !== item.createdAt ? item.modifiedAt : null,
+    };
+  }, [dates, dateKey]);
   const [restoring, setRestoring] = useState(highlights.length > 0 || unrestored.length > 0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -120,6 +142,23 @@ export function usePdfAnnotations(
   const lastColor = useRef<string>(colors[0].value);
   const pending = useRef<Promise<unknown> | undefined>(undefined);
   const undoEntries = useRef<UndoEntry[]>([]);
+  const clearCard = useCallback(() => {
+    if (!pending.current) { setCard(undefined); setError(''); }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!card) return;
+    function dismiss(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+          event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+      if (event.target instanceof Element && event.target.closest('#pdf-page-comments')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      clearCard();
+    }
+    window.addEventListener('keydown', dismiss, true);
+    return () => window.removeEventListener('keydown', dismiss, true);
+  }, [card, clearCard]);
 
   useEffect(() => {
     if (!restoring || status === 'loading' || !pages.length) return;
@@ -132,7 +171,9 @@ export function usePdfAnnotations(
       if (bundle.items.length) await annotation.import(bundle, { attribution: 'restore', history: false, signal });
       for (const edit of unrestored) {
         if (signal.aborted) return;
-        if (annotation.get(edit.ref)) await annotation.comments.setText(edit.ref, edit.contents, { signal });
+        if (!annotation.get(edit.ref)) continue;
+        if (edit.removed) await annotation.comments.delete(edit.ref, { signal });
+        else await annotation.comments.setText(edit.ref, edit.contents, { signal });
       }
     }
     void restore().catch(reason => {
@@ -208,22 +249,32 @@ export function usePdfAnnotations(
   }
 
   async function edit(item: Annotation, comment: string): Promise<boolean> {
-    const fragment = fragmentFor(item);
+    const fragment = fragmentFor(annotation.comments.getThread(item.ref)?.root ?? item);
     if (!fragment || pending.current || restoring || !annotation.comments.canSetText(item.ref)) return false;
     if (item.contents === comment) return true;
     return runChange(async () => {
       setError('');
       try {
-        await annotation.comments.setText(item.ref, comment);
+        // A standalone sticky note has no visual markup to retain. Keep geometry and replies on all other annotations.
+        const removed = !comment && item.subtype === 'text' && !annotation.comments.getThread(item.ref)?.replies.length &&
+          annotation.comments.canDelete(item.ref);
+        if (removed) await annotation.comments.delete(item.ref);
+        else await annotation.comments.setText(item.ref, comment);
         const current = annotation.get(item.ref);
-        const activity = { kind: item.contents?.trim() ? 'commentEdited' : 'comment', comment, fragment } as const;
+        const activity = { kind: !comment ? 'commentDeleted' : hasText(item) ? 'commentEdited' : 'comment',
+          comment: comment || item.contents!, fragment } as const;
+        const key = dateKey(item);
+        const now = new Date().toISOString();
+        const commentDates = hasText(item) ? { created: datesFor(item).created, edited: now } : { created: now, edited: null };
+        const before = { key, name: lastEditors.get(key), dates: datesFor(item) };
         if (current?.subtype === 'highlight' && current.nm && profileMarks.current.has(markKey(current.page.objectNumber, current.nm))) {
-          await saveChange({ activity, highlights: [saveHighlight(current)], updatesHighlight: true });
+          await saveChange({ activity, highlights: [{ ...saveHighlight(current), commentDates }], updatesHighlight: true }, before);
         } else {
-          const key = pdfCommentKey(item.ref);
-          await saveChange({ activity, commentEdit: { ref: item.ref, contents: comment } }, { key, name: lastEditors.get(key) });
+          await saveChange({ activity, commentEdit: { ref: item.ref, contents: comment, commentDates, removed: removed || undefined } }, before);
           setLastEditors(editors => new Map(editors).set(key, user));
         }
+        setDates(previous => new Map(previous).set(key, commentDates));
+        if (!comment) setCard(undefined);
         return true;
       } catch (reason) {
         setError(messageOf(reason));
@@ -248,7 +299,13 @@ export function usePdfAnnotations(
         }
         undoEntries.current.pop();
         if (entry.previousEditor) {
-          const { key, name } = entry.previousEditor;
+          const { key, name, dates } = entry.previousEditor;
+          setDates(current => {
+            const previous = new Map(current);
+            if (dates) previous.set(key, dates);
+            else previous.delete(key);
+            return previous;
+          });
           setLastEditors(editors => {
             const previous = new Map(editors);
             if (name === undefined) previous.delete(key);
@@ -263,11 +320,12 @@ export function usePdfAnnotations(
     });
   }
 
-  function open(item: Annotation, reveal = false) {
-    if (reveal) stage.reveal(item.page, { rect: item.rect, align: { y: 0.4 }, behavior: 'instant' });
+  const open = useCallback((item: Annotation, reveal = false) => {
+    const root = annotation.comments.getThread(item.ref)?.root ?? item;
+    if (reveal) stage.reveal(root.page, { rect: root.rect, align: { y: 0.4 }, behavior: 'instant' });
     setError('');
     setCard({ ref: item.ref });
-  }
+  }, [annotation, stage]);
 
   function openAt(point: { x: number; y: number }) {
     if (busy || selection.hasSelection()) return;
@@ -286,9 +344,9 @@ export function usePdfAnnotations(
   }
 
   return {
-    user, restoring, busy, error, threads, card, open, openAt, startComment, edit, undo,
+    user, restoring, busy, error, threads, card, open, openAt, startComment, edit, undo, datesFor,
     hasSelection: () => selection.hasSelection(),
-    clearCard: () => { if (!busy) { setCard(undefined); setError(''); } },
+    clearCard,
     add: (comment: string, color = lastColor.current) => add(color, comment),
     canAdd: !restoring && !busy && annotation.canCreate(),
     canEdit: (item: Annotation) => !restoring && annotation.comments.canSetText(item.ref),
@@ -297,6 +355,14 @@ export function usePdfAnnotations(
 }
 
 export type PdfAnnotations = ReturnType<typeof usePdfAnnotations>;
+
+export function documentCommentRows(threads: PdfAnnotations['threads'], datesFor: PdfAnnotations['datesFor']): PdfCommentRow[] {
+  return threads.flatMap(thread => [thread.root, ...thread.replies].filter(hasText).map(item => {
+    const dates = datesFor(item);
+    return { key: annotationKey(item.ref), page: thread.pageIndex + 1, author: authorOf(item),
+      text: item.contents!, created: formatDate(dates.created), edited: formatDate(dates.edited) };
+  }));
+}
 
 function messageOf(reason: unknown): string {
   return reason && typeof reason === 'object' && 'message' in reason ? String(reason.message) : String(reason);
@@ -326,9 +392,9 @@ function CommentBadge({ thread, open }: { thread: CommentThread; open: () => voi
   </Anchored>;
 }
 
-function CommentCard({ thread, anchor, annotations }: { thread?: CommentThread; anchor?: AnchorTarget | null; annotations: PdfAnnotations }) {
-  const item = thread?.root;
-  const itemAnchor = useAnnotationAnchor(item?.ref ?? null);
+function CommentCard({ thread, selected, anchor, annotations }: { selected?: Annotation; thread?: CommentThread; anchor?: AnchorTarget | null; annotations: PdfAnnotations }) {
+  const item = selected ?? thread?.root;
+  const itemAnchor = useAnnotationAnchor(thread?.root.ref ?? null);
   const { projector } = useProjectorBinding();
   const target = itemAnchor ?? anchor ?? null;
   const box = target && projector.toScreen(target.page, target.bounds);
@@ -349,24 +415,26 @@ function CommentCard({ thread, anchor, annotations }: { thread?: CommentThread; 
   }
 
   return <Anchored anchor={target} placement={fitsBeside ? 'right' : 'bottom'}>
-    <section ref={isolateCardWheel} className="annotation-chrome annotation-card" aria-label="Comment card" onKeyDown={event => {
-      if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
-        event.stopPropagation();
-        annotations.clearCard();
-      }
-    }}>
+    <section ref={isolateCardWheel} className="annotation-chrome annotation-card" aria-label="Comment card">
       <div className="annotation-card-heading">
         <strong>{author}</strong>
         <button type="button" className="annotation-badge" aria-label="Close comment card" onClick={annotations.clearCard}>×</button>
       </div>
       {editor && editor !== author && <span className="muted">Edited by {editor}</span>}
+      {item && existing && <div className="muted annotation-dates">
+        <span>created: {formatDate(annotations.datesFor(item).created)}</span>
+        <span>edited: {formatDate(annotations.datesFor(item).edited)}</span>
+      </div>}
       {draft === null ? <>
         {existing && <p className="annotation-comment-text">{item?.contents}</p>}
-        {thread?.replies.filter(hasText).map(reply => <div key={annotationKey(reply.ref)}>
-          <strong>{authorOf(reply)}</strong><p className="annotation-comment-text">{reply.contents}</p>
+        {thread && [thread.root, ...thread.replies].filter(reply => reply !== item && hasText(reply)).map(reply => <div key={annotationKey(reply.ref)}>
+          <button onClick={() => annotations.open(reply)}>{authorOf(reply)}</button><p className="annotation-comment-text">{reply.contents}</p>
         </div>)}
         {item && annotations.canEdit(item) &&
-          <button onClick={() => setDraft(item.contents ?? '')}>{existing ? 'Edit comment' : 'Add comment'}</button>}
+          <div className="annotation-card-actions">
+            <button disabled={annotations.busy} onClick={() => setDraft(item.contents ?? '')}>{existing ? 'Edit comment' : 'Add comment'}</button>
+            {existing && <button disabled={annotations.busy} onClick={() => void annotations.edit(item, '')}>Delete comment</button>}
+          </div>}
       </> : <form onSubmit={event => void save(event)}>
         <textarea aria-label="Comment text" rows={3} value={draft} onChange={event => setDraft(event.target.value)} />
         <div className="annotation-card-actions">
@@ -413,7 +481,10 @@ export function PageComments({ annotations, close }: { annotations: PdfAnnotatio
 
 export function PdfAnnotationOverlay({ annotations }: { annotations: PdfAnnotations }) {
   const { card } = annotations;
-  const thread = card && 'ref' in card && annotations.threads.find(view => annotationKey(view.root.ref) === annotationKey(card.ref));
+  const selectedKey = card && 'ref' in card ? annotationKey(card.ref) : undefined;
+  const thread = selectedKey && annotations.threads.find(view => annotationKey(view.root.ref) === selectedKey ||
+    view.replies.some(reply => annotationKey(reply.ref) === selectedKey));
+  const selected = thread ? [thread.root, ...thread.replies].find(item => annotationKey(item.ref) === selectedKey) : undefined;
   return <>
     {annotations.threads.filter(entry => hasComment(entry) && entry !== thread)
       .map(entry => <CommentBadge key={annotationKey(entry.root.ref)} thread={entry} open={() => annotations.open(entry.root)} />)}
@@ -427,7 +498,7 @@ export function PdfAnnotationOverlay({ annotations }: { annotations: PdfAnnotati
           onClick={annotations.startComment}><CommentIcon /></button>
       </div>
     </SelectionMenu>}
-    {thread ? <CommentCard key={annotationKey(thread.root.ref)} thread={thread} annotations={annotations} /> :
+    {thread ? <CommentCard key={selectedKey} selected={selected} thread={thread} annotations={annotations} /> :
       card && 'anchor' in card ? <CommentCard anchor={card.anchor} annotations={annotations} /> : null}
   </>;
 }

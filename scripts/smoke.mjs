@@ -9,7 +9,8 @@ import { makeFixtures } from './fixtures.mjs';
 
 await mkdir(join(root, '.smoke'), { recursive: true });
 const run = await mkdtemp(join(root, '.smoke', 'run-'));
-const files = await makeFixtures(join(run, 'documents'));
+const commentsOnly = process.argv.includes('--comments');
+const files = await makeFixtures(join(run, 'documents'), { includeNote: commentsOnly });
 const editorWorkerOnly = process.argv.includes('--editor-worker');
 const workerLink = 'https://example.invalid/pdfutl-worker';
 if (editorWorkerOnly) await appendFile(files[0], `\n% ${workerLink}\n`);
@@ -48,14 +49,19 @@ try {
   workbench = await app.firstWindow({ timeout: 60_000 });
   workbench.setDefaultTimeout(25_000);
   workbench.on('pageerror', error => console.error('Renderer:', error.message));
+  // The second command-line file can still take focus after the first tab appears.
+  if (!viewerOnly && !editorWorkerOnly) {
+    for (const file of files) {
+      await workbench.getByRole('tab').filter({ hasText: basename(file) }).first().waitFor();
+    }
+  }
   if (viewerOnly) await verifyWithoutWorkbench(workbench);
   else if (menusOnly) {
     await workbench.locator('.tab').filter({ hasText: basename(files[0]) }).first().click();
     await verifyPdfMenus(workbench, await pdfFrame(workbench, basename(files[0])));
+  } else if (commentsOnly) {
+    await verifyDocumentComments(workbench);
   } else if (searchOnly) {
-    for (const file of files) {
-      await workbench.locator('.tab').filter({ hasText: basename(file) }).first().waitFor();
-    }
     const tab = workbench.locator('.tab').filter({ hasText: basename(files[0]) }).first();
     await tab.click();
     const frame = await pdfFrame(workbench, basename(files[0]));
@@ -74,9 +80,6 @@ try {
   } else if (editorWorkerOnly) {
     await verifyTextEditorWorker(workbench);
   } else if (navigatorOnly) {
-    for (const file of files) {
-      await workbench.locator('.tab').filter({ hasText: basename(file) }).first().waitFor();
-    }
     await workbench.locator('.tab').filter({ hasText: basename(files[0]) }).first().click();
     const frame = await pdfFrame(workbench, basename(files[0]));
     await waitForImage(frame.locator('[data-pdf-page="1"]'));
@@ -192,6 +195,7 @@ async function verifyPdfMenus(workbench, frame) {
   await choose('Edit', 'Find');
   await assertOpenFind(await awaitSearchWindow(frame));
   await closeSearch(frame);
+  await frame.locator('.preview').click({ position: { x: 2, y: 2 } });
   const popup = await openPdfTools(frame);
   const input = popup.getByRole('searchbox', { name: 'Find text' });
   await assertOpenFind(popup);
@@ -1858,7 +1862,7 @@ async function verifyStatusZoom(workbench) {
 
 async function findSearchWindow(frame) {
   for (const candidate of app.windows()) {
-    if (candidate !== frame.page() && !candidate.isClosed() && await candidate.locator('.pdf-search-window').count()) {
+    if (candidate !== frame.page() && !candidate.isClosed() && await candidate.getByRole('searchbox', { name: 'Find text' }).count()) {
       return candidate;
     }
   }
@@ -1869,6 +1873,110 @@ async function awaitSearchWindow(frame) {
   await poll(async () => Boolean(popup = await findSearchWindow(frame)), 'The standalone search window is open');
   await popup.getByRole('searchbox', { name: 'Find text' }).waitFor();
   return popup;
+}
+
+async function verifyOwnedWindow(owner, tool) {
+  const id = await owner.evaluate(native => native.id);
+  await poll(() => tool.evaluate((native, id) => native.getParentWindow()?.id === id, id), 'Tool belongs to the active editor window');
+  await owner.evaluate(native => native.minimize());
+  await poll(() => tool.evaluate(native => !native.isVisible()), 'Minimizing the editor hides its tool');
+  await owner.evaluate(native => native.restore());
+  await poll(() => tool.evaluate(native => native.isVisible() && !native.isMinimized()), 'Restoring the editor restores its tool');
+}
+
+async function verifyDocumentComments(workbench) {
+  const tab = file => workbench.locator('.tab').filter({ hasText: basename(file) }).first();
+  await tab(files[0]).click();
+  const frame = await pdfFrame(workbench, basename(files[0]));
+  const preview = frame.locator('.preview');
+  const owner = await app.browserWindow(workbench);
+  await waitForImage(frame.locator('[data-pdf-page="1"]'));
+  const opened = app.waitForEvent('window');
+  await preview.focus();
+  await workbench.keyboard.press('Control+Alt+m');
+  const popup = await opened;
+  const list = popup.getByRole('list', { name: 'Document comments' });
+  await popup.getByText('No comments in this document.').waitFor();
+  const tool = await app.browserWindow(popup);
+  await verifyOwnedWindow(owner, tool);
+  assert.deepEqual(await tool.evaluate(native => [native.isAlwaysOnTop(), native.isResizable(), native.isModal()]), [false, true, false]);
+  await tool.evaluate(native => native.setBounds({ x: 10, y: 80, width: 340, height: 300 }));
+  const card = frame.getByRole('region', { name: 'Comment card' });
+  await owner.evaluate(native => native.focus());
+  await addReviewComment(frame, frame.locator('[data-pdf-page="1"]'), 44, 'First page note');
+  await list.getByRole('button', { name: /First page note/ }).waitFor();
+  await preview.press('F11');
+  await frame.locator('.preview[data-fullscreen="true"]').waitFor();
+  await preview.press('Escape');
+  await card.waitFor({ state: 'hidden' });
+  assert.equal(await preview.getAttribute('data-fullscreen'), 'true');
+  await preview.press('Escape');
+  await frame.locator('.preview[data-fullscreen="false"]').waitFor();
+  await preview.press('Control+End');
+  await frame.locator('[data-pdf-page="2"]').scrollIntoViewIfNeeded();
+  await addReviewComment(frame, frame.locator('[data-pdf-page="2"]'), 44, 'Second page note');
+  await list.getByRole('button', { name: /Page 2.*Second page note/ }).waitFor();
+  await list.getByRole('button', { name: /First page note/ }).click();
+  await card.getByText('First page note', { exact: true }).waitFor();
+  await frame.locator('.preview[data-current-page="1"]').waitFor();
+  await popup.keyboard.press('Escape');
+  await card.waitFor({ state: 'hidden' });
+  await list.getByRole('button', { name: /First page note/ }).click();
+  await card.getByRole('button', { name: 'Edit comment' }).click();
+  await card.getByRole('textbox').fill('Unsaved draft');
+  await card.getByRole('textbox').press('Escape');
+  await card.waitFor({ state: 'hidden' });
+  await list.getByRole('button', { name: /First page note/ }).click();
+  await card.getByText('First page note', { exact: true }).waitFor();
+  const created = await card.getByText(/^created:/).textContent();
+  assert.match(created, /\d{2}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}/);
+  await card.getByRole('button', { name: 'Edit comment' }).click();
+  await card.getByRole('textbox').fill('Revised note');
+  await card.getByRole('button', { name: 'Save comment' }).click();
+  const row = list.getByRole('button', { name: /Revised note/ });
+  await row.waitFor();
+  await poll(async () => /edited: \d{2}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}/.test(await row.innerText()), 'Last edit has a date and time');
+  assert.equal(await card.getByText(/^created:/).textContent(), created);
+  await card.getByRole('button', { name: 'Delete comment' }).click();
+  await row.waitFor({ state: 'hidden' });
+  await preview.focus();
+  await workbench.keyboard.press('Control+z');
+  await row.waitFor();
+  await tab(files[1]).click();
+  const native = list.getByRole('button', { name: /Reviewer.*Original sticky note/ });
+  await native.click();
+  const other = await pdfFrame(workbench, basename(files[1]));
+  const nativeCard = other.getByRole('region', { name: 'Comment card' });
+  assert.match(await nativeCard.getByText(/^created:/).textContent(), /26\.01\.09/);
+  assert.match(await nativeCard.getByText(/^edited:/).textContent(), /26\.01\.15/);
+  await nativeCard.getByRole('button', { name: 'Delete comment' }).click();
+  await popup.getByText('No comments in this document.').waitFor();
+  await other.locator('.preview').press('Control+z');
+  await native.waitFor();
+  await native.click();
+  await nativeCard.getByRole('button', { name: 'Delete comment' }).click();
+  await popup.getByText('No comments in this document.').waitFor();
+  assert.equal(await popup.title(), 'Comments in ' + basename(files[1]));
+  await tab(files[0]).click();
+  await row.waitFor();
+  await tab(files[1]).click();
+  await tab(files[1]).hover();
+  await tab(files[1]).locator('.tab-actions .action-label').click();
+  await tab(files[1]).waitFor({ state: 'hidden' });
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+  }, files[1]);
+  await workbench.keyboard.press('Control+o');
+  await tab(files[1]).waitFor();
+  const reopened = await pdfFrame(workbench, basename(files[1]));
+  await waitForImage(reopened.locator('[data-pdf-page="1"]'));
+  await popup.getByText('No comments in this document.').waitFor();
+  assert.equal(await reopened.getByRole('button', { name: 'Open comment', exact: true }).count(), 0);
+  assert.deepEqual(await readFile(files[1]), originalBytes[1]);
+  await chooseMenubarAction(workbench, 'Annotations', 'All Document Comments');
+  assert.equal(app.windows().length, 2);
+  await popup.getByRole('button', { name: 'Close comments' }).click();
+  console.log('Document comments follow the PDF, reveal both pages and reflect create, edit, delete and undo with dates.');
 }
 
 async function verifySearchWindow(workbench, frame, tab) {
@@ -1890,6 +1998,7 @@ async function verifySearchWindow(workbench, frame, tab) {
   assert.equal(await popup.locator('.pdf-find-document-path').count(), 0);
   assert.equal(await popup.locator('.pdf-find-path').textContent(), files[0]);
   assert.deepEqual(await window.evaluate(native => [native.isAlwaysOnTop(), native.isModal(), native.isResizable()]), [false, false, true]);
+  await verifyOwnedWindow(owner, window);
   const initialBounds = await window.evaluate(native => native.getBounds());
   await window.evaluate((native, bounds) => native.setBounds({
     x: bounds.x + 30, y: bounds.y + 24, width: bounds.width + 70, height: bounds.height + 35,
@@ -1974,7 +2083,7 @@ async function verifySearchWindow(workbench, frame, tab) {
   await results.waitFor({ state: 'hidden' });
 
   await owner.evaluate(native => native.focus());
-  await poll(async () => await owner.evaluate(native => native.isFocused()), 'The main window can cover the search window');
+  await poll(async () => await owner.evaluate(native => native.isFocused()), 'The document can take keyboard focus under its tool window');
   await tab.focus();
   await workbench.keyboard.press('Control+f');
   await poll(async () => await window.evaluate(native => native.isFocused()), 'Ctrl+F raises the existing search window');
@@ -2003,7 +2112,7 @@ async function verifySearchWindow(workbench, frame, tab) {
   const menuPopup = await awaitSearchWindow(otherFrame);
   assert.equal(await menuPopup.title(), `Find in ${basename(files[1])}`);
   await closeSearch(otherFrame);
-  console.log('The search window moves, resizes, stays behind the owner when focused there, and returns with Ctrl+F');
+  console.log('The search window moves, resizes, stays above the document and follows its minimize/restore state, and returns with Ctrl+F');
 }
 
 async function verifySearchAcrossWindows(workbench, popup, searchWindow) {
@@ -2047,6 +2156,7 @@ async function verifyEditorToolbar(workbench, frame, file) {
   const group = workbench.locator('.editor-group-container.active');
   await group.locator('.breadcrumbs-control').waitFor({ state: 'hidden' });
   const label = group.locator('.tab.active .tab-label');
+  await workbench.getByRole('menubar').hover();
   await label.getByText(basename(file), { exact: true }).hover();
   await workbench.locator('.monaco-hover').filter({ hasText: file }).waitFor();
   await closeSearch(frame);

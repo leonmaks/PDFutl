@@ -1,6 +1,6 @@
 {
   "name": "pdfutl-prototype",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,19 +12,21 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@embedpdf/engine": "3.3.0",
-    "@embedpdf/plugin-stage": "3.3.0",
-    "@embedpdf/react": "3.3.0",
-    "react": "19.2.0",
-    "react-dom": "19.2.0"
+    "@embedpdf/engine": "3.6.0",
+    "@embedpdf/engine-runtime-wasm32": "3.6.0",
+    "@embedpdf/plugin-stage": "3.6.0",
+    "@embedpdf/react": "3.6.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@types/node": "24.10.1",
-    "@types/react": "19.2.2",
-    "@types/react-dom": "19.2.2",
-    "@types/vscode": "1.105.0",
-    "esbuild": "0.25.12",
-    "playwright-core": "1.56.1",
-    "typescript": "5.9.3"
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@types/vscode": "1.146.0",
+    "electron": "45.7.0",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.65.2",
+    "typescript": "7.0.2"
   }
 }

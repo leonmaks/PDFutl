@@ -7,7 +7,7 @@ export interface PdfFragment {
 }
 
 export type PdfAnnotationActivity = { readonly fragment: PdfFragment } & (
-  | { readonly kind: 'comment' | 'commentEdited'; readonly comment: string }
+  | { readonly kind: 'comment' | 'commentEdited' | 'commentDeleted'; readonly comment: string }
   | { readonly kind: 'highlight' }
 );
 
@@ -28,7 +28,13 @@ export interface PdfAttribution {
   readonly modifiedBy: string | null;
 }
 
+export interface CommentDates {
+  created: string | null;
+  edited: string | null;
+}
+
 export interface SavedPdfHighlight {
+  readonly commentDates?: CommentDates;
   readonly pageObjectNumber: number;
   readonly name: string;
   readonly quadPoints: HighlightQuad[];
@@ -39,6 +45,8 @@ export interface SavedPdfHighlight {
 }
 
 export interface SavedPdfCommentEdit {
+  readonly removed?: true;
+  readonly commentDates?: CommentDates;
   readonly ref: AnnotationRef;
   readonly contents: string;
   readonly editor: string;
@@ -64,7 +72,7 @@ export function isPdfAnnotationActivity(value: unknown): value is PdfAnnotationA
   if (!value || typeof value !== 'object') return false;
   const activity = value as Partial<PdfAnnotationActivity>;
   return isPdfFragment(activity.fragment) && (activity.kind === 'highlight' ||
-    ((activity.kind === 'comment' || activity.kind === 'commentEdited') &&
+    ((activity.kind === 'comment' || activity.kind === 'commentEdited' || activity.kind === 'commentDeleted') &&
       typeof activity.comment === 'string' && activity.comment.trim().length > 0));
 }
 
@@ -97,7 +105,7 @@ export function isSavedPdfHighlight(value: unknown): value is SavedPdfHighlight 
 export function isSavedPdfCommentEdit(value: unknown): value is SavedPdfCommentEdit {
   if (!value || typeof value !== 'object') return false;
   const { ref, contents, editor } = value as Partial<SavedPdfCommentEdit>;
-  return typeof contents === 'string' && contents.trim().length > 0 && typeof editor === 'string' && !!editor &&
+  return typeof contents === 'string' && typeof editor === 'string' && !!editor &&
     !!ref && ref.page?.kind === 'objectNumber' && Number.isSafeInteger(ref.page.objectNumber) && ref.page.objectNumber > 0 &&
     (ref.kind === 'objectNumber' ? Number.isSafeInteger(ref.objectNumber) && ref.objectNumber > 0 :
       ref.kind === 'baseIndex' && Number.isSafeInteger(ref.baseIndex) && ref.baseIndex >= 0);

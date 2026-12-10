@@ -189,3 +189,5 @@ mark { color: inherit; background: var(--epdf-search-highlight); }
   outline-offset: 2px;
   pointer-events: none;
 }
+
+.annotation-dates { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 0.9em; }

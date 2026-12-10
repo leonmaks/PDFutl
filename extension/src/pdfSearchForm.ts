@@ -1,20 +1,10 @@
+import { createPdfToolForm } from './pdfToolForm.js';
 import type { PdfSearchEdit, PdfSearchRequest, PdfSearchState } from './pdfSearchProtocol.js';
 
 export function createPdfSearchForm(container: HTMLElement, send: (message: PdfSearchRequest) => void, close: () => void) {
   const document = globalThis.document;
-  function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text?: string) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text) node.textContent = text;
-    return node;
-  }
-  function button(className: string, text: string, label: string, title = label) {
-    const node = element('button', className, text);
-    node.type = 'button';
-    node.title = title;
-    node.setAttribute('aria-label', label);
-    return node;
-  }
+  const shell = createPdfToolForm(container, 'Find in', 'search', close);
+  const { element, button, pane, body } = shell;
   function checkbox(name: string, text: string) {
     const label = element('label');
     const input = element('input');
@@ -24,18 +14,6 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
     return { label, input };
   }
 
-  const pane = element('main', 'pdf-search-window');
-  const header = element('header', 'pdf-find-titlebar');
-  const caption = element('span', 'pdf-find-document');
-  const filename = element('span', 'pdf-find-filename');
-  const closeButton = button('pdf-find-close', '×', 'Close search');
-  const documentPath = element('span', 'pdf-find-path');
-  documentPath.setAttribute('role', 'tooltip');
-  documentPath.hidden = true;
-  caption.append(element('span', '', 'Find in'), filename);
-  header.append(caption, closeButton, documentPath);
-
-  const body = element('div', 'pdf-find-body');
   const form = element('form', 'pdf-find-form');
   const label = element('label', '', 'Find text');
   const field = element('input');
@@ -80,8 +58,6 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
   results.id = 'pdf-find-results';
   results.setAttribute('aria-label', 'All matches');
   body.append(form, status, results);
-  pane.append(header, body);
-  container.append(pane);
 
   let revision = 0;
   let focusPending = false;
@@ -192,7 +168,6 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
     const row = (event.target as Element).closest<HTMLElement>('[data-index]');
     if (row) send({ type: 'pdfutl.searchSelect', index: Number(row.dataset.index), revision });
   });
-  closeButton.addEventListener('click', close);
   pane.addEventListener('keydown', event => {
     if (event.isComposing || event.altKey || event.metaKey) return;
     if (event.code === 'KeyF' && event.ctrlKey && !event.shiftKey) {
@@ -221,15 +196,9 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
 
   return {
     focus, update,
-    header, closeButton,
-    showPath(visible: boolean) {
-      documentPath.hidden = !visible || !documentPath.textContent;
-    },
+    ...shell,
     setDocument(target: { name: string; path: string } | undefined, carryQuery: boolean): PdfSearchEdit | undefined {
-      container.ownerDocument.title = target ? `Find in ${target.name}` : 'Find in PDF';
-      filename.textContent = target?.name ?? 'PDF';
-      header.title = documentPath.textContent = target?.path ?? '';
-      documentPath.hidden = true;
+      shell.setTitle(target);
       const transferred = carryQuery ? { draft: readDraft(), revision: ++revision } : undefined;
       field.disabled = optionsToggle.disabled = true;
       status.textContent = !target ? 'No PDF selected' : transferred?.draft.query ? 'Searching…' : '';

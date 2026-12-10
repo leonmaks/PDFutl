@@ -6,6 +6,7 @@ import { DeferredPromise } from '../../../../base/common/async.js';
 import { Color } from '../../../../base/common/color.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { FocusMode, INativeHostService } from '../../../../platform/native/common/native.js';
 import { editorBackground } from '../../../../platform/theme/common/colors/editorColors.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -18,34 +19,75 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { IHostService } from '../../../services/host/browser/host.js';
 import { createPdfSearchForm } from './pdfSearchForm.js';
 import type { PdfSearchMessage, PdfSearchRequest, PdfSearchState } from './pdfSearchProtocol.js';
+import { createPdfCommentsForm } from './pdfCommentsForm.js';
+import type { PdfCommentsState, PdfCommentsMessage, PdfCommentsRequest } from './pdfCommentsProtocol.js';
 
-type SearchForm = ReturnType<typeof createPdfSearchForm>;
-type SearchTarget = { workbench: number; pdf?: { id: number; name: string; path: string } };
-type SearchSync = Extract<PdfSearchRequest, { type: 'pdfutl.searchSync' }>;
-type SearchEvent =
-	| { type: 'activate' | 'raise'; target: SearchTarget }
-	| { type: 'request'; target: SearchTarget; request: PdfSearchRequest }
-	| { type: 'state'; target: SearchTarget; state: PdfSearchState };
+type ToolRequest = PdfSearchRequest | PdfCommentsRequest;
+type ToolForm<S, R> = Pick<ReturnType<typeof createPdfSearchForm>, 'focus' | 'header' | 'closeButton' | 'showPath'> & {
+	update(state: S): void;
+	connect(target: DocumentTarget['pdf'], carry: boolean): R;
+};
+interface Tool<R extends ToolRequest, S> {
+	name: string;
+	open: string;
+	ready: string;
+	readState(message: PdfSearchMessage | PdfCommentsMessage): S | undefined;
+	disconnect: R;
+	connection(request: R, previous: R | undefined): R | undefined;
+	form(container: HTMLElement, send: (message: R) => void, close: () => void): ToolForm<S, R>;
+}
+const searchTool: Tool<PdfSearchRequest, PdfSearchState> = {
+	name: 'search', open: 'pdfutl.openSearch', ready: 'pdfutl.searchReady',
+	readState: m => m.type === 'pdfutl.searchState' ? m.state : undefined,
+	disconnect: { type: 'pdfutl.searchSync', active: false },
+	connection(request, previous) {
+		if (request.type === 'pdfutl.searchSync') return request.active ? request : undefined;
+		if (previous?.type === 'pdfutl.searchSync' && request.type === 'pdfutl.searchEdit') {
+			return { ...previous, edit: { draft: request.draft, revision: request.revision } };
+		}
+		return previous;
+	},
+	form(container, send, close) {
+		const form = createPdfSearchForm(container, send, close);
+		return { ...form, connect: (target, carry) => ({ type: 'pdfutl.searchSync', active: true, edit: form.setDocument(target, carry) }) };
+	},
+};
+const commentsTool: Tool<PdfCommentsRequest, PdfCommentsState> = {
+	name: 'comments', open: 'pdfutl.openComments', ready: 'pdfutl.commentsReady',
+	readState: m => m.type === 'pdfutl.commentsState' ? m.state : undefined,
+	disconnect: { type: 'pdfutl.commentsSync', active: false },
+	connection: (request, previous) => request.type === 'pdfutl.commentsSync' ? (request.active ? request : undefined) : previous,
+	form(container, send, close) {
+		const form = createPdfCommentsForm(container, send, close);
+		return { ...form, connect(target) { form.setDocument(target); return { type: 'pdfutl.commentsSync', active: true }; } };
+	},
+};
+type DocumentTarget = { workbench: number; owner: number; pdf?: { id: number; name: string; path: string } };
+type ToolEvent<R, S> =
+	| { type: 'activate' | 'raise'; target: DocumentTarget }
+	| { type: 'request'; target: DocumentTarget; request: R }
+	| { type: 'state'; target: DocumentTarget; state: S };
 
-function sameTarget(first: SearchTarget | undefined, second: SearchTarget | undefined) {
-	return first?.workbench === second?.workbench && first?.pdf?.id === second?.pdf?.id;
+function sameTarget(first: DocumentTarget | undefined, second: DocumentTarget | undefined) {
+	return first?.workbench === second?.workbench && first?.owner === second?.owner && first?.pdf?.id === second?.pdf?.id;
 }
 
-class PdfSearchWindow extends Disposable {
-	private readonly channel = this._register(new BroadcastDataChannel<SearchEvent>('pdfutl.search'));
+class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
+	private readonly channel: BroadcastDataChannel<ToolEvent<R, S>>;
 	private readonly listener = this._register(new MutableDisposable());
 	private activeInput?: WebviewInput;
-	private activePdf?: SearchTarget['pdf'];
+	private activePdf?: DocumentTarget['pdf'];
 	private nextPdfId = 0;
-	private connection?: SearchSync;
+	private connection?: R;
 
-	private wanted?: SearchTarget;
-	private bound?: SearchTarget;
+	private wanted?: DocumentTarget;
+	private bound?: DocumentTarget;
 	private opening?: Promise<void>;
-	private current?: { auxiliary: IAuxiliaryWindow; form: SearchForm };
+	private current?: { auxiliary: IAuxiliaryWindow; form: ToolForm<S, R> };
 	private bounds?: IAuxiliaryWindowOpenOptions['bounds'];
 
 	constructor(
+		private readonly tool: Tool<R, S>,
 		@IEditorService editors: IEditorService,
 		@IEditorGroupsService private readonly groups: IEditorGroupsService,
 		@IAuxiliaryWindowService private readonly auxiliaryWindows: IAuxiliaryWindowService,
@@ -54,6 +96,7 @@ class PdfSearchWindow extends Disposable {
 		@IThemeService private readonly theme: IThemeService,
 	) {
 		super();
+		this.channel = this._register(new BroadcastDataChannel<ToolEvent<R, S>>('pdfutl.' + tool.name));
 		const refresh = () => {
 			const editor = editors.activeEditor;
 			const input = editor instanceof WebviewInput && editor.viewType === 'pdfutl.viewer' ? editor : undefined;
@@ -72,8 +115,8 @@ class PdfSearchWindow extends Disposable {
 		return this.groups.parts.some(part => part.windowId === id);
 	}
 
-	private localTarget(): SearchTarget {
-		return { workbench: mainWindow.vscodeWindowId, pdf: this.activePdf };
+	private localTarget(): DocumentTarget {
+		return { workbench: mainWindow.vscodeWindowId, owner: this.groups.getPart(this.groups.activeGroup).windowId, pdf: this.activePdf };
 	}
 
 	private announceActive() {
@@ -84,32 +127,30 @@ class PdfSearchWindow extends Disposable {
 
 	private setActiveInput(input: WebviewInput | undefined) {
 		if (input === this.activeInput) return;
-		if (this.connection) void this.activeInput?.webview.postMessage({ type: 'pdfutl.searchSync', active: false });
+		if (this.connection) void this.activeInput?.webview.postMessage(this.tool.disconnect);
 		this.connection = undefined;
 		this.listener.clear();
 		this.activeInput = input;
 		this.activePdf = input && { id: ++this.nextPdfId, name: input.getName(), path: input.getTitle(Verbosity.LONG) };
 		if (!input) return;
-		this.listener.value = input.webview.onMessage(({ message }: { message: PdfSearchMessage }) => {
+		this.listener.value = input.webview.onMessage(({ message }: { message: PdfSearchMessage | PdfCommentsMessage }) => {
 			const target = this.localTarget();
-			switch (message?.type) {
-				case 'pdfutl.openSearch':
-					void this.open(target).catch(onUnexpectedError);
-					break;
-				case 'pdfutl.searchReady':
-					if (this.connection) void input.webview.postMessage(this.connection);
-					break;
-				case 'pdfutl.searchState':
-					if (!this.connection) break;
-					const event = { type: 'state', target, state: message.state } as const;
-					this.receive(event);
-					if (!this.current) this.channel.postData(event);
-					break;
+			if (!message) return;
+			if (message.type === this.tool.open) {
+				void this.open(target).catch(onUnexpectedError);
+			} else if (message.type === this.tool.ready) {
+				if (this.connection) void input.webview.postMessage(this.connection);
+			} else if (this.connection) {
+				const state = this.tool.readState(message);
+				if (state === undefined) return;
+				const event = { type: 'state', target, state } as const;
+				this.receive(event);
+				if (!this.current) this.channel.postData(event);
 			}
 		});
 	}
 
-	private receive(event: SearchEvent) {
+	private receive(event: ToolEvent<R, S>) {
 		switch (event.type) {
 			case 'activate':
 				if (this.opening || this.current) this.bind(event.target);
@@ -125,32 +166,29 @@ class PdfSearchWindow extends Disposable {
 				break;
 			case 'request':
 				if (!sameTarget(event.target, this.localTarget()) || !this.activeInput) break;
-				if (event.request.type === 'pdfutl.searchSync') {
-					this.connection = event.request.active ? event.request : undefined;
-				} else if (event.request.type === 'pdfutl.searchEdit' && this.connection) {
-					const { draft, revision } = event.request;
-					this.connection = { ...this.connection, edit: { draft, revision } };
-				}
+				this.connection = this.tool.connection(event.request, this.connection);
 				void this.activeInput.webview.postMessage(event.request);
 				break;
 		}
 	}
 
-	private send(target: SearchTarget | undefined, request: PdfSearchRequest) {
+	private send(target: DocumentTarget | undefined, request: R) {
 		if (!target?.pdf) return;
 		const event = { type: 'request', target, request } as const;
 		if (target.workbench === mainWindow.vscodeWindowId) this.receive(event);
 		else this.channel.postData(event);
 	}
 
-	private bind(target: SearchTarget) {
+	private bind(target: DocumentTarget) {
 		this.wanted = target;
 		if (!this.current || sameTarget(this.bound, target)) return;
 		const previous = this.bound;
-		this.send(previous, { type: 'pdfutl.searchSync', active: false });
+		this.send(previous, this.tool.disconnect);
 		this.bound = target;
-		const edit = this.current.form.setDocument(target.pdf, Boolean(previous));
-		this.send(target, { type: 'pdfutl.searchSync', active: true, edit });
+		if (previous?.owner !== target.owner) {
+			void this.nativeHost.setPdfToolOwner(this.current.auxiliary.window.vscodeWindowId, target.owner).catch(onUnexpectedError);
+		}
+		this.send(target, this.current.form.connect(target.pdf, Boolean(previous)));
 	}
 
 	private async focus() {
@@ -161,14 +199,14 @@ class PdfSearchWindow extends Disposable {
 		if (this.current === current) current.form.focus();
 	}
 
-	private async open(target: SearchTarget) {
+	private async open(target: DocumentTarget) {
 		if (this.opening || this.current) {
 			this.bind(target);
 			await this.focus();
 			return;
 		}
-		// All workbench windows share this lock for the lifetime of the standalone search window.
-		await mainWindow.navigator.locks.request('pdfutl.searchWindow', { ifAvailable: true }, async lock => {
+		// Keep one window per tool across all workbenches.
+		await mainWindow.navigator.locks.request('pdfutl.' + this.tool.name + 'Window', { ifAvailable: true }, async lock => {
 			if (!lock) {
 				const event = { type: 'raise', target } as const;
 				this.receive(event);
@@ -195,14 +233,14 @@ class PdfSearchWindow extends Disposable {
 			backgroundColor: background && Color.Format.CSS.formatHex(background),
 		});
 		try {
-			const form = createPdfSearchForm(auxiliary.container,
+			const form = this.tool.form(auxiliary.container,
 				request => this.send(this.bound, request),
 				() => auxiliary.window.close());
 			const hover = trackTitleHover(auxiliary, form, this.nativeHost);
 			auxiliary.onUnload(() => {
 				hover.dispose();
 				this.bounds = auxiliary.createState().bounds;
-				this.send(this.bound, { type: 'pdfutl.searchSync', active: false });
+				this.send(this.bound, this.tool.disconnect);
 				this.bound = this.wanted = this.current = undefined;
 				void closed.complete();
 			});
@@ -220,7 +258,7 @@ class PdfSearchWindow extends Disposable {
 	}
 }
 
-function trackTitleHover(auxiliary: IAuxiliaryWindow, form: SearchForm, nativeHost: INativeHostService) {
+function trackTitleHover(auxiliary: IAuxiliaryWindow, form: Pick<ReturnType<typeof createPdfSearchForm>, 'header' | 'closeButton' | 'showPath'>, nativeHost: INativeHostService) {
 	const window = auxiliary.window;
 	let pending = false;
 	let last: { x: number; y: number; left: number; top: number; path: string } | undefined;
@@ -264,4 +302,12 @@ function trackTitleHover(auxiliary: IAuxiliaryWindow, form: SearchForm, nativeHo
 	}, 100);
 }
 
-registerWorkbenchContribution2('pdfutl.searchWindow', PdfSearchWindow, WorkbenchPhase.BlockRestore);
+class PdfDocumentWindows extends Disposable {
+	constructor(@IInstantiationService instantiation: IInstantiationService) {
+		super();
+		this._register(instantiation.createInstance(PdfDocumentWindow<PdfSearchRequest, PdfSearchState>, searchTool));
+		this._register(instantiation.createInstance(PdfDocumentWindow<PdfCommentsRequest, PdfCommentsState>, commentsTool));
+	}
+}
+
+registerWorkbenchContribution2('pdfutl.searchWindow', PdfDocumentWindows, WorkbenchPhase.BlockRestore);

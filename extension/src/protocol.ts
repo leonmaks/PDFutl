@@ -1,3 +1,4 @@
+import type { PdfCommentsMessage, PdfCommentsRequest } from './pdfCommentsProtocol';
 import type { PdfOutlineRequest, PdfOutlineResponse } from './outlineProtocol';
 import type { PdfSearchMessage, PdfSearchRequest } from './pdfSearchProtocol';
 import type { PdfZoomCommand, PdfStatusState } from './pdfStatusProtocol';
@@ -9,6 +10,7 @@ export type ViewerMessage =
   | { type: 'toggleFullscreen' }
   | { type: 'exitFullscreen' }
   | { type: 'toggleCleanReading' }
+  | PdfCommentsMessage
   | PdfSearchMessage
   | PdfStatusState
   | { type: 'annotationSaved'; id: string; activity: PdfAnnotationActivity | PdfAnnotationUndo;
@@ -20,7 +22,7 @@ export type ViewerMessage =
   | { type: 'exportFailed'; requestId: string; message: string };
 
 export type PdfViewCommand =
-  | { type: 'focusFind' | 'togglePageComments' | 'undoAnnotation' | 'addComment' | 'highlightSelection' }
+  | { type: 'focusFind' | 'openDocumentComments' | 'togglePageComments' | 'undoAnnotation' | 'addComment' | 'highlightSelection' }
   | { type: 'moveSearch'; direction: 1 | -1 }
   | PdfZoomCommand;
 
@@ -29,6 +31,7 @@ export type HostMessage =
   | PdfOutlineRequest
   | { type: 'revealFragment'; fragment: PdfFragment }
   | PdfViewCommand
+  | PdfCommentsRequest
   | PdfSearchRequest
   | { type: 'pdfutl.requestStatus' }
   | { type: 'pdfutl.goToPdfPage'; page: number }

@@ -5,7 +5,11 @@ import { fileURLToPath } from 'node:url';
 
 export const root = fileURLToPath(new URL('..', import.meta.url));
 export const codeOss = join(root, '.upstream', 'code-oss');
-export const electronVersion = '45.4.1';
+export const electronVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).devDependencies.electron;
+export const electronArchiveHashes = {
+  'win32-x64': '911cf1d9f6f0af55971f53a3e316b5c22706eaba6c54095f976446932c3cfd82',
+  'linux-x64': '12d485d751fd7b301898d7186704f8826e639d9d246be12edc7f3bb0090e768d',
+};
 export const electron = join(root, '.upstream', `electron-${electronVersion}`, 'electron.exe');
 export const nodeDir = join(root, '.upstream', 'node-24.22.3', 'node-v24.22.3-win-x64');
 export const productDisplay = {
@@ -75,8 +79,8 @@ function prepare() {
   const file = join(codeOss, 'package.json');
   const contents = readFileSync(file, 'utf8');
   const config = JSON.parse(contents).nativeBuild;
-  if (config.target !== '43.8.9' && config.target !== electronVersion) throw new Error(`Unexpected Code-OSS native build target: ${config.target}`);
-  const configured = contents.replace('"target": "43.8.9"', `"target": "${electronVersion}"`)
+  if (!['43.8.9', '45.4.1', electronVersion].includes(config.target)) throw new Error(`Unexpected Code-OSS native build target: ${config.target}`);
+  const configured = contents.replace('"target": "' + config.target + '"', `"target": "${electronVersion}"`)
     .replace(/^ +"msBuildId": "[0-9]+",\r?\n/m, '');
   if (configured !== contents) writeFileSync(file, configured);
 
@@ -96,9 +100,9 @@ function prepare() {
 
   const checksumFile = join(codeOss, 'build', 'checksums', 'electron.txt');
   const checksums = readFileSync(checksumFile, 'utf8');
-  const patched = checksums.replace(/^[a-f0-9]{64}(?= \*electron\.d\.ts$)/m, '727a4f56b47dddd34ff239e8c89d31b9906fa1e5bfd86f11e41a746a8a0a99b9')
-    .replace(/^[a-f0-9]{64}(?= \*electron-v43\.8\.9-win32-x64\.zip$)/m, '2ba6223afa9121f42831fefe92c434334907540165294fc56697449d12e7cfe9')
-    .replace(' *electron-v43.8.9-win32-x64.zip', ` *electron-v${electronVersion}-win32-x64.zip`);
+  const patched = checksums.replace(/^[a-f0-9]{64}(?= \*electron\.d\.ts$)/m, 'f7116da685b696493dbb24cc00d9dc62fcd36c388b7ce04740f37a05bdf29e6f')
+    .replace(/^[a-f0-9]{64} \*electron-v[\d.]+-(win32-x64|linux-x64)\.zip$/gm,
+      (_, platform) => electronArchiveHashes[platform] + ' *electron-v' + electronVersion + '-' + platform + '.zip');
   if (patched !== checksums) writeFileSync(checksumFile, patched);
 
   restoreSidebarActions();
@@ -442,6 +446,7 @@ function prepareWorkbenchWorkerRequests() {
 function preparePdfEditorToolbar() {
   const editorDir = 'workbench/browser/parts/editor';
   for (const [directory, file] of [['workbench', 'pdfEditorStatus.ts'], ['workbench', 'pdfSearchWindow.ts'],
+    ['workbench', 'pdfCommentsForm.ts'], ['extension/src', 'pdfCommentsProtocol.ts'], ['extension/src', 'pdfToolForm.ts'],
     ['extension/src', 'pdfSearchForm.ts'], ['extension/src', 'pdfSearchProtocol.ts'], ['extension/src', 'pdfStatusProtocol.ts']]) {
     const implementation = readFileSync(join(root, directory, file));
     const target = join(codeOss, 'src', 'vs', editorDir, file);
@@ -474,6 +479,20 @@ function preparePdfEditorToolbar() {
       .replace(/^\s*@IInstantiationService private readonly pdfInstantiationService: IInstantiationService,\r?\n/gm, '')
       .replace(/\r?\n\t\tif \(input\.viewType === 'pdfutl\.viewer'\) \{\s*this\._webviewVisibleDisposables\.add\(this\.pdfInstantiationService\.invokeFunction\(listenForPdfSearchWindow, input, this\.group\)\);\s*\}/g, ''));
 
+  const nativeFolder = 'platform/native/electron-main';
+  const helper = readFileSync(join(root, 'workbench', 'pdfToolOwner.ts'));
+  const nativeTarget = join(codeOss, 'src', 'vs', nativeFolder, 'pdfToolOwner.ts');
+  if (!existsSync(nativeTarget) || !helper.equals(readFileSync(nativeTarget))) writeFileSync(nativeTarget, helper);
+  patchCodeOssSource('platform/native/common/native.ts', source => source.includes('setPdfToolOwner(') ? source :
+    source.replace('\tgetCursorScreenPoint(', '\tsetPdfToolOwner(toolId: number, ownerId: number): Promise<void>;\n\tgetCursorScreenPoint('));
+  patchCodeOssSource(nativeFolder + '/nativeHostMainService.ts', source => source.includes('async setPdfToolOwner(') ? source :
+    "import { attachPdfToolWindow } from './pdfToolOwner.js';\n" + source.replace('\tasync getCursorScreenPoint(', `\tasync setPdfToolOwner(windowId: number | undefined, toolId: number, ownerId: number): Promise<void> {
+		const auxiliary = this.auxiliaryWindowsMainService.getWindows().find(w => w.id === toolId && w.parentId === windowId);
+		const owner = this.windowById(ownerId, undefined)?.win;
+		if (auxiliary?.win && owner && auxiliary.win !== owner) attachPdfToolWindow(auxiliary.win, owner);
+	}
+
+	async getCursorScreenPoint(`));
   const cursorResult = 'Promise<{ readonly point: IPoint; readonly display: IRectangle; readonly workArea: IRectangle';
   const windowCursorResult = `${cursorResult}; readonly contentBounds?: IRectangle }>`;
   patchCodeOssSource('platform/native/common/native.ts', source => source.replace(
@@ -681,7 +700,7 @@ function compile() {
 
 function start(files) {
   if (!existsSync(electron) || !existsSync(join(codeOss, 'out', 'main.js')) || !existsSync(join(root, 'extension', 'dist', 'host.cjs'))) {
-    throw new Error('Build the extension and Code-OSS, and extract Electron 45.4.1 first. See README.md.');
+    throw new Error('Build the extension and Code-OSS, and extract the pinned Electron runtime first. See README.md.');
   }
   const profile = join(root, '.upstream', 'profile');
   const pdfs = files.map(file => {

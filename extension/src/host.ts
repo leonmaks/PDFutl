@@ -26,6 +26,7 @@ interface PdfDocumentView {
   readonly uri: vscode.Uri;
   loaded: boolean;
   pendingFind?: boolean;
+  pendingComments?: boolean;
 }
 
 class PdfViewer implements vscode.CustomReadonlyEditorProvider {
@@ -44,6 +45,7 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
     const [panel, view] = active;
     if (!view.loaded) {
       if (message.type === 'focusFind') view.pendingFind = true;
+      if (message.type === 'openDocumentComments') view.pendingComments = true;
       return;
     }
     if (message.type !== 'undoAnnotation') panel.reveal(undefined, false);
@@ -181,6 +183,10 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
                 documentView.pendingFind = false;
                 if (panel.active) void post({ type: 'focusFind' });
               }
+              if (documentView.pendingComments) {
+                documentView.pendingComments = false;
+                if (panel.active) void post({ type: 'openDocumentComments' });
+              }
               if (recordOpen) {
                 recordOpen = false;
                 void trackHistoryWrite(this.history.recordOpen(document.uri)).catch(error => console.error('PDF opening history:', error));
@@ -270,6 +276,7 @@ export function activate(context: vscode.ExtensionContext): void {
     zoomOut: { type: 'zoomPdf', action: 'out' },
     actualSize: { type: 'zoomPdf', action: 'actualSize' },
     fitPage: { type: 'zoomPdf', action: 'fitPage' },
+    openDocumentComments: { type: 'openDocumentComments' },
     addComment: { type: 'addComment' },
     highlightSelection: { type: 'highlightSelection' },
     togglePageComments: { type: 'togglePageComments' },
