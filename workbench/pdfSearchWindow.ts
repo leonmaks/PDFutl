@@ -168,6 +168,13 @@ class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
 				if (!sameTarget(event.target, this.localTarget()) || !this.activeInput) break;
 				this.connection = this.tool.connection(event.request, this.connection);
 				void this.activeInput.webview.postMessage(event.request);
+				if (['pdfutl.commentSelect', 'pdfutl.searchSelect', 'pdfutl.searchMove'].includes(event.request.type)) {
+					const group = this.activeInput.webview.container.ownerDocument.querySelector('.editor-group-container.active');
+					const tab = group?.querySelector<HTMLElement>('.tab.active');
+					if (tab && !tab.ownerDocument.defaultView?.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+						tab.animate([{ boxShadow: 'inset 0 -2px #38a8dd' }, { boxShadow: 'inset 0 -2px var(--vscode-tab-activeBorder)' }], 600);
+					}
+				}
 				break;
 		}
 	}

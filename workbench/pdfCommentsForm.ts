@@ -4,12 +4,33 @@ import type { PdfCommentsState, PdfCommentsRequest } from './pdfCommentsProtocol
 export function createPdfCommentsForm(container: HTMLElement, send: (message: PdfCommentsRequest) => void, close: () => void) {
   const shell = createPdfToolForm(container, 'Comments in', 'comments', close);
   const { element } = shell;
-  const list = element('ol', 'pdf-find-results');
+  const list = element('ol', 'pdf-find-results pdf-comment-results');
   list.setAttribute('aria-label', 'Document comments');
   const status = element('div', 'pdf-find-status');
   status.setAttribute('role', 'status');
   shell.body.append(status, list);
   let cardOpen = false;
+  const buttons = new Map<string, HTMLButtonElement>();
+  let activeKey: string | undefined;
+
+  function select(button: HTMLButtonElement) {
+    cardOpen = true;
+    send({ type: 'pdfutl.commentSelect', key: button.dataset.key! });
+  }
+  list.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+    const row = (event.target as HTMLElement).closest('li');
+    if (row?.parentElement !== list) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const next = event.shiftKey ? row.previousElementSibling ?? list.lastElementChild : row.nextElementSibling ?? list.firstElementChild;
+    const button = next?.querySelector('button');
+    if (button) {
+      button.focus({ preventScroll: true });
+      button.scrollIntoView({ block: 'nearest' });
+      select(button);
+    }
+  });
   container.ownerDocument.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
@@ -20,31 +41,50 @@ export function createPdfCommentsForm(container: HTMLElement, send: (message: Pd
 
   function update(state: PdfCommentsState) {
     cardOpen = state.cardOpen;
-    const rows = state.rows;
-    const focused = list.querySelector<HTMLButtonElement>('button:focus')?.dataset.key;
-    const items = rows.map(row => {
-      const item = element('li');
-      const button = element('button', 'pdf-find-result pdf-comment-result');
-      button.dataset.key = row.key;
-      button.append(element('strong', '', row.author), element('span', 'pdf-find-page', 'Page ' + row.page),
-        element('span', 'pdf-comment-body', row.text),
-        element('small', 'pdf-comment-dates', 'created: ' + row.created + ' · edited: ' + row.edited));
-      button.addEventListener('click', () => {
-        cardOpen = true;
-        send({ type: 'pdfutl.commentSelect', key: row.key });
+    const keys = new Set(state.rows.map(row => row.key));
+    for (const [key, button] of buttons) {
+      if (keys.has(key)) continue;
+      button.parentElement!.remove();
+      buttons.delete(key);
+    }
+    state.rows.forEach((row, index) => {
+      let button = buttons.get(row.key);
+      if (!button) {
+        button = element('button', 'pdf-find-result pdf-comment-result');
+        button.dataset.key = row.key;
+        button.append(element('strong', 'pdf-comment-summary'), element('span', 'pdf-find-page'),
+          element('span', 'pdf-comment-author'), element('small', 'pdf-comment-dates'));
+        button.addEventListener('click', event => select(event.currentTarget as HTMLButtonElement));
+        element('li').append(button);
+        buttons.set(row.key, button);
+      }
+      const item = button.parentElement!;
+      const current = list.children.item(index);
+      if (current !== item) list.insertBefore(item, current);
+      const labels = [row.text, 'Page ' + row.page, row.author, 'created: ' + row.created + ' · edited: ' + row.edited];
+      labels.forEach((label, i) => {
+        if (button.children[i].textContent !== label) button.children[i].textContent = label;
       });
-      item.append(button);
-      return item;
+      button.title = row.text;
     });
-    status.textContent = rows.length ? '' : 'No comments in this document.';
-    list.replaceChildren(...items);
-    if (focused) list.querySelector<HTMLButtonElement>('button[data-key="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
+    status.textContent = state.rows.length ? '' : 'No comments in this document.';
+    if (activeKey !== state.activeKey) {
+      if (activeKey) buttons.get(activeKey)?.removeAttribute('aria-current');
+      activeKey = state.activeKey;
+      const selected = activeKey && buttons.get(activeKey);
+      if (selected) {
+        selected.setAttribute('aria-current', 'true');
+        selected.scrollIntoView({ block: 'nearest' });
+      }
+    }
   }
   return {
     ...shell, update,
-    focus() { (list.querySelector('button') ?? shell.closeButton).focus(); },
+    focus() { ((activeKey && buttons.get(activeKey)) || list.querySelector('button') || shell.closeButton).focus(); },
     setDocument(target?: { name: string; path: string }) {
       cardOpen = false;
+      activeKey = undefined;
+      buttons.clear();
       shell.setTitle(target);
       list.replaceChildren();
       status.textContent = target ? 'Loading comments…' : 'No PDF selected';

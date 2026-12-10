@@ -178,6 +178,9 @@
 	contain-intrinsic-block-size: auto 30px;
 }
 
+/* Comment rows contain several lines. Keep their real heights when scrolled offscreen. */
+.pdf-comment-results > li { content-visibility: visible; }
+
 .pdf-search-window button.pdf-find-result {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) auto;
@@ -206,3 +209,15 @@
 .pdf-comment-result .pdf-comment-body, .pdf-comment-result .pdf-comment-dates { grid-column: 1 / -1; }
 .pdf-comment-body { white-space: pre-wrap; }
 .pdf-comment-dates { color: var(--vscode-descriptionForeground); }
+
+.pdf-comment-summary { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pdf-comment-author, .pdf-comment-dates { grid-column: 1 / -1; color: var(--vscode-descriptionForeground); }
+.pdf-comment-result[aria-current="true"] :is(.pdf-comment-author,.pdf-comment-dates) { color: inherit; }
+.pdf-find-options-toggle { display: inline-flex; position: relative; align-items: center; justify-content: center; }
+.pdf-find-options-toggle::before { content: ''; width: 14px; height: 12px; background:
+  linear-gradient(currentColor,currentColor) center 3px/100% 1px,
+  linear-gradient(currentColor,currentColor) center 9px/100% 1px,
+  linear-gradient(currentColor,currentColor) 3px 1px/3px 5px,
+  linear-gradient(currentColor,currentColor) 9px 7px/3px 5px; background-repeat: no-repeat; }
+.pdf-find-options-toggle[data-count]::after { content: attr(data-count); position: absolute; right: 0; top: -1px;
+  min-width: 10px; height: 12px; color: white; background: #007acc; border-radius: 4px; font: bold 10px/12px sans-serif; }

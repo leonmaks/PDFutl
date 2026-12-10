@@ -22,3 +22,8 @@
 .pdfutl-editor-split-grid .monaco-split-view2.separator-border:not(.editor-group-container *) > .monaco-scrollable-element > .split-view-container > :where(.split-view-view.visible ~ .split-view-view.visible)::before {
 	content: none;
 }
+
+.monaco-workbench .part.editor:has(.editor-group-container:nth-of-type(2)) .editor-group-container.active .tab.active,
+.monaco-workbench .part.editor:has(.pdfutl-split-editor-frame) .editor-group-container.active .tab.active {
+	box-shadow: inset 0 -2px var(--vscode-tab-activeBorder, #0c7d9d);
+}

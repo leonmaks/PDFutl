@@ -33,7 +33,7 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
   private readonly panels = new Map<vscode.WebviewPanel, PdfDocumentView>();
   private readonly saving = new Set<vscode.WebviewPanel>();
   private pendingFragment?: { uri: vscode.Uri; fragment: PdfFragment };
-  constructor(private readonly extensionUri: vscode.Uri, private readonly history: PdfHistory) {}
+  constructor(private readonly extensionUri: vscode.Uri, private readonly history: PdfHistory, private readonly state: vscode.Memento) {}
 
   openCustomDocument(uri: vscode.Uri): vscode.CustomDocument {
     return { uri, dispose() {} };
@@ -52,6 +52,12 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
     void panel.webview.postMessage(message);
   }
 
+  saveActiveCopy() {
+    const active = [...this.panels].find(([panel]) => panel.active);
+    if (active?.[0].viewColumn) return this.saveAs(active[1].uri, active[0].viewColumn);
+    return false;
+  }
+
   async saveAs(uri: vscode.Uri, viewColumn: number): Promise<boolean> {
     const panel = [...this.panels].find(([candidate, document]) =>
       candidate.viewColumn === viewColumn && document.loaded && samePdfFile(document.uri, uri))?.[0];
@@ -67,7 +73,7 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
       const target = await vscode.window.showSaveDialog({
         defaultUri: copy,
         filters: { 'PDF': ['pdf'] },
-        title: 'Save PDF As',
+        title: 'Save PDF Copy with Annotations',
       });
       if (!target || !this.panels.has(panel)) return false;
       if (samePdfFile(target, uri)) throw new Error('Choose a different filename for the annotated copy.');
@@ -81,6 +87,7 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
         console.error('PDF copy history:', error);
         void vscode.window.showWarningMessage('The PDF copy was saved. Timeline could not record this version.');
       }
+      vscode.window.setStatusBarMessage('Saved PDF copy · ' + basename(target.fsPath), 5000);
       if (this.panels.has(panel)) {
         void panel.webview.postMessage({ type: 'saved', name: basename(target.path) } satisfies HostMessage);
       }
@@ -162,6 +169,18 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
     const listener = webview.onDidReceiveMessage(async (message: ViewerMessage) => {
       try {
         switch (message.type) {
+          case 'openAnotherPdf':
+            if (panel.active) await vscode.commands.executeCommand('workbench.action.files.openFile');
+            break;
+          case 'saveAnnotatedCopy':
+            if (panel.active && panel.viewColumn) await this.saveAs(document.uri, panel.viewColumn);
+            break;
+          case 'requestReadingHint':
+            if (panel.active && !this.state.get('readingHintSeen') && vscode.workspace.getConfiguration('pdfutl').get('showReadingShortcut', true)) {
+              await this.state.update('readingHintSeen', true);
+              await post({ type: 'showReadingHint' });
+            }
+            break;
           case 'ready': {
             documentView.loaded = false;
             const bytes = await vscode.workspace.fs.readFile(document.uri);
@@ -173,7 +192,8 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
               console.error('PDF annotation restore:', error);
               void vscode.window.showWarningMessage('Could not read annotations saved in the PDFutl profile.');
             }
-            await post({ type: 'open', name, bytes: Uint8Array.from(bytes).buffer, user: this.history.user, ...annotations });
+            await post({ type: 'open', name, bytes: Uint8Array.from(bytes).buffer,
+              user: this.history.user, ...annotations });
             break;
           }
           case 'opened':
@@ -223,7 +243,11 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
               await post({ type: 'annotationSaveResult', id: message.id, error: 'Could not save this change in the PDFutl profile.' });
               break;
             }
-            await post({ type: 'annotationSaveResult', id: message.id });
+            const deleted = message.activity.kind === 'commentDeleted';
+            const showStorageHint = !deleted && message.activity.kind !== 'undo' && !this.state.get('annotationHintSeen') &&
+              vscode.workspace.getConfiguration('pdfutl').get('showAnnotationStorageHint', true);
+            if (showStorageHint) void this.state.update('annotationHintSeen', true);
+            await post({ type: 'annotationSaveResult', id: message.id, deleted, showStorageHint });
             break;
           }
           case 'readingPosition':
@@ -237,7 +261,7 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
             break;
         }
       } catch (error) {
-        await post({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+        await post({ type: 'error', name, retryable: error instanceof vscode.FileSystemError, message: error instanceof Error ? error.message : String(error) });
       }
     });
 
@@ -267,7 +291,7 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
 export function activate(context: vscode.ExtensionContext): void {
   registerPinnedFolders(context);
   const history = new PdfHistory(context.globalStorageUri, currentUserName());
-  const provider = new PdfViewer(context.extensionUri, history);
+  const provider = new PdfViewer(context.extensionUri, history, context.globalState);
   const viewCommands: Record<string, PdfViewCommand> = {
     find: { type: 'focusFind' },
     findNext: { type: 'moveSearch', direction: 1 },
@@ -284,13 +308,17 @@ export function activate(context: vscode.ExtensionContext): void {
   };
   context.subscriptions.push(
     history,
+    vscode.commands.registerCommand('pdfutl.saveAnnotatedCopy', () => provider.saveActiveCopy()),
+    vscode.commands.registerCommand('pdfutl.pdfShortcuts', () => vscode.commands.executeCommand('workbench.action.openGlobalKeybindings', 'pdfutl.')),
+    vscode.commands.registerCommand('pdfutl.pdfSettings', () => vscode.commands.executeCommand('workbench.action.openSettings', '@ext:pdfutl.pdfutl-viewer')),
     ...Object.entries(viewCommands).map(([command, message]) =>
       vscode.commands.registerCommand(`pdfutl.${command}`, () => provider.sendToActiveView(message))),
     vscode.commands.registerCommand('pdfutl.saveAs', (uri: unknown, viewColumn: unknown) => {
       if (uri instanceof vscode.Uri && typeof viewColumn === 'number') return provider.saveAs(uri, viewColumn);
       return false;
     }),
-    vscode.commands.registerCommand(openAnnotationActivityCommand, (uri: unknown, fragment: unknown) => {
+    vscode.commands.registerCommand(openAnnotationActivityCommand, (resource: unknown, fragment: unknown) => {
+      const uri = typeof resource === 'string' && resource.startsWith('file:') ? vscode.Uri.parse(resource) : resource;
       if (uri instanceof vscode.Uri && uri.scheme === 'file' && /\.pdf$/i.test(uri.path) && isPdfFragment(fragment)) {
         return provider.revealFragment(uri, fragment);
       }

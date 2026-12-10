@@ -33,7 +33,7 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
   count.append(countText, countArrow);
   const previous = button('pdf-find-previous', '↑', 'Previous match', 'Previous match (Shift+Enter)');
   const next = button('pdf-find-next', '↓', 'Next match', 'Next match (Enter)');
-  const optionsToggle = button('pdf-find-options-toggle', '⋯', 'Search options');
+  const optionsToggle = button('pdf-find-options-toggle', '', 'Search options');
   optionsToggle.setAttribute('aria-controls', 'pdf-find-options');
   optionsToggle.setAttribute('aria-expanded', 'false');
   actions.append(count, previous, next, optionsToggle);
@@ -116,7 +116,12 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
     matchCase.checked = draft.matchCase;
     wholeWord.checked = draft.wholeWord;
     regex.checked = draft.regex;
-    optionsToggle.dataset.active = String(draft.matchCase || draft.wholeWord || draft.regex);
+    const enabled = [caseOption, wordOption, regexOption].filter(o => o.input.checked).map(o => o.label.textContent);
+    optionsToggle.dataset.active = String(enabled.length > 0);
+    if (enabled.length) optionsToggle.dataset.count = String(enabled.length);
+    else delete optionsToggle.dataset.count;
+    optionsToggle.title = enabled.length ? 'Search options · ' + enabled.join(', ') : 'Search options';
+    optionsToggle.setAttribute('aria-description', optionsToggle.title);
     previous.disabled = next.disabled = count.disabled = !matches.length;
     countText.textContent = `${state.active + 1} of ${matches.length}`;
     status.textContent = state.status;
@@ -168,18 +173,18 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
     const row = (event.target as Element).closest<HTMLElement>('[data-index]');
     if (row) send({ type: 'pdfutl.searchSelect', index: Number(row.dataset.index), revision });
   });
+  container.ownerDocument.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) close();
+  }, true);
   pane.addEventListener('keydown', event => {
     if (event.isComposing || event.altKey || event.metaKey) return;
     if (event.code === 'KeyF' && event.ctrlKey && !event.shiftKey) {
       event.preventDefault();
       event.stopPropagation();
       focus();
-    } else if (event.key === 'Escape' && !event.ctrlKey && !event.shiftKey) {
-      event.preventDefault();
-      if (!options.hidden) showOptions(false);
-      else if (!results.hidden && rows.length) showResults(false);
-      else { close(); return; }
-      field.focus();
     } else if (!event.ctrlKey && event.key === 'Enter' &&
         event.target instanceof HTMLButtonElement && results.contains(event.target)) {
       event.preventDefault();

@@ -40,13 +40,14 @@ function createPdfEditorStatus(accessor: ServicesAccessor) {
 	const disposables = new DisposableStore();
 	const entry = disposables.add(new MutableDisposable<IStatusbarEntryAccessor>());
 	const listener = disposables.add(new MutableDisposable());
-	const pageError = disposables.add(new MutableDisposable());
+	const rangeError = disposables.add(new MutableDisposable());
 	const document = globalThis.document;
 
 	const content = document.createElement('div');
 	content.className = 'pdfutl-editor-status';
-	const mode = iconButton(Codicon.layout, localize('pdfEditorMode', 'Choose editor mode'));
+	const mode = iconButton(Codicon.file, localize('pdfEditorMode', 'Choose editor mode'));
 	mode.setAttribute('aria-haspopup', 'menu');
+	mode.classList.add('pdfutl-mode-picker');
 
 	const pageForm = document.createElement('form');
 	pageForm.className = 'pdfutl-status-page';
@@ -74,6 +75,7 @@ function createPdfEditorStatus(accessor: ServicesAccessor) {
 	zoomValue.title = localize('pdfZoomEdit', 'Enter a PDF zoom from {0}% to {1}%', minPdfZoom, maxPdfZoom);
 	const zoomIn = zoomButton(Codicon.add, 'in', localize('pdfZoomIn', 'Zoom in'));
 	const fit = zoomButton(Codicon.screenFull, 'fitPage', localize('pdfFitPage', 'Fit page'));
+	fit.classList.add('pdfutl-fit-page');
 	zoomForm.append(out, zoomValue, zoomIn, fit);
 	content.append(mode, pageForm, zoomForm);
 
@@ -129,13 +131,34 @@ function createPdfEditorStatus(accessor: ServicesAccessor) {
 		}
 	}
 
-	function clearPageError() {
-		pageError.clear();
+	function clearRangeError() {
+		rangeError.clear();
 		pageValue.removeAttribute('aria-invalid');
+		zoomValue.removeAttribute('aria-invalid');
+	}
+
+	function showRangeError(field: HTMLInputElement, message: string) {
+		clearRangeError();
+		field.setAttribute('aria-invalid', 'true');
+		field.select();
+		const popup = contextViews.showContextView({
+			getAnchor: () => field,
+			anchorPosition: AnchorPosition.ABOVE,
+			anchorAlignment: AnchorAlignment.RIGHT,
+			render: container => {
+				const alert = document.createElement('span');
+				alert.className = 'pdfutl-status-page-error';
+				alert.setAttribute('role', 'alert');
+				alert.textContent = message;
+				container.append(alert);
+				return toDisposable(() => alert.remove());
+			}
+		}, content.closest<HTMLElement>('.monaco-workbench') ?? content.ownerDocument.body);
+		rangeError.value = toDisposable(() => popup.close());
 	}
 
 	function finishPage(focusButton = false) {
-		clearPageError();
+		clearRangeError();
 		editingPage = false;
 		render();
 		if (focusButton && !pageForm.hidden) pageButton.focus();
@@ -152,7 +175,7 @@ function createPdfEditorStatus(accessor: ServicesAccessor) {
 
 	disposables.add(CommandsRegistry.registerCommand('pdfutl.goToPage', openPage));
 	pageButton.addEventListener('click', openPage);
-	pageValue.addEventListener('input', clearPageError);
+	pageValue.addEventListener('input', clearRangeError);
 	pageValue.addEventListener('blur', () => finishPage());
 	pageForm.addEventListener('submit', event => {
 		event.preventDefault();
@@ -161,44 +184,33 @@ function createPdfEditorStatus(accessor: ServicesAccessor) {
 		const requested = pageValue.value.trim();
 		const page = Number(requested);
 		if (!/^\d+$/.test(requested) || page < 1 || page > status.pages) {
-			clearPageError();
-			pageValue.setAttribute('aria-invalid', 'true');
-			pageValue.select();
 			const message = localize('pdfPageRange', 'Enter a page from 1 to {0}.', status.pages);
-			const popup = contextViews.showContextView({
-				getAnchor: () => pageValue,
-				anchorPosition: AnchorPosition.ABOVE,
-				anchorAlignment: AnchorAlignment.RIGHT,
-				render: container => {
-					const alert = document.createElement('span');
-					alert.className = 'pdfutl-status-page-error';
-					alert.setAttribute('role', 'alert');
-					alert.textContent = message;
-					container.append(alert);
-					return toDisposable(() => alert.remove());
-				}
-			}, content.closest<HTMLElement>('.monaco-workbench') ?? content.ownerDocument.body);
-			pageError.value = toDisposable(() => popup.close());
+			showRangeError(pageValue, message);
 			return;
 		}
 		finishPage(true);
 		if (page !== status.page) void input.webview.postMessage({ type: 'pdfutl.goToPdfPage', page });
 	});
 
-	zoomValue.addEventListener('input', () => { editingZoom = true; });
+	zoomValue.addEventListener('input', () => { editingZoom = true; clearRangeError(); });
 	zoomValue.addEventListener('focus', () => zoomValue.select());
 	zoomValue.addEventListener('blur', () => {
+		clearRangeError();
 		editingZoom = false;
 		render();
 	});
 	zoomForm.addEventListener('submit', event => {
 		event.preventDefault();
-		const requested = Number(zoomValue.value.trim().replace(/%$/, '').replace(',', '.'));
-		editingZoom = false;
-		render();
-		if (Number.isFinite(requested) && requested > 0) {
-			sendZoom({ type: 'zoomPdf', action: 'custom', percent: clampPdfZoom(requested) });
+		const raw = zoomValue.value.trim().replace(/%$/, '').replace(',', '.');
+		const requested = Number(raw);
+		if (!/^\d+(?:\.\d+)?$/.test(raw) || requested < minPdfZoom || requested > maxPdfZoom) {
+			showRangeError(zoomValue, localize('pdfZoomRange', 'Enter a zoom from {0}% to {1}%.', minPdfZoom, maxPdfZoom));
+			return;
 		}
+		clearRangeError();
+		editingZoom = false;
+		zoomValue.value = `${requested}%`;
+		sendZoom({ type: 'zoomPdf', action: 'custom', percent: requested });
 	});
 
 	for (const field of [pageValue, zoomValue]) {
@@ -209,6 +221,7 @@ function createPdfEditorStatus(accessor: ServicesAccessor) {
 			event.stopPropagation();
 			if (field === pageValue) finishPage(true);
 			else {
+				clearRangeError();
 				editingZoom = false;
 				render();
 			}
@@ -231,7 +244,7 @@ function createPdfEditorStatus(accessor: ServicesAccessor) {
 		const group = editors.activeEditorPane?.group as IEditorGroupView | undefined;
 		entry.clear();
 		listener.clear();
-		clearPageError();
+		clearRangeError();
 		viewer = undefined;
 		status = undefined;
 		editingPage = editingZoom = false;
@@ -248,6 +261,8 @@ function createPdfEditorStatus(accessor: ServicesAccessor) {
 			});
 			void editor.webview.postMessage({ type: 'pdfutl.requestStatus' });
 		}
+		mode.title = viewer ? 'PDF viewer · Choose editor mode' : 'Text editor · Choose editor mode';
+		mode.firstElementChild!.className = ThemeIcon.asClassName(viewer ? Codicon.file : Codicon.code);
 		render();
 		const label = localize('pdfEditorControls', 'PDF editor controls');
 		entry.value = statusbars.getPart(group.element).addEntry({ name: label, text: '', ariaLabel: label, content },

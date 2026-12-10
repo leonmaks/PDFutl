@@ -32,3 +32,13 @@
 		display: none;
 	}
 }
+
+@container (max-width: 175px) {
+	.pdfutl-timeline-event .monaco-icon-name-container[data-pdf-action] :is(.label-name, .monaco-highlighted-label),
+	.pdfutl-timeline-event .monaco-icon-description-container,
+	.pdfutl-timeline-event .pdfutl-timeline-now { display: none; }
+	.pdfutl-timeline-event .monaco-icon-name-container[data-pdf-action]::after { content: attr(data-pdf-action); }
+	.timeline-tree-view .monaco-list .monaco-list-row .pdfutl-timeline-event .timeline-timestamp-container {
+		white-space: normal; width: 52px; text-align: right; line-height: 10px; font-size: 10px; align-self: center;
+	}
+}

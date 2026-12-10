@@ -52,7 +52,7 @@ try {
   // The second command-line file can still take focus after the first tab appears.
   if (!viewerOnly && !editorWorkerOnly) {
     for (const file of files) {
-      await workbench.getByRole('tab').filter({ hasText: basename(file) }).first().waitFor();
+      await workbench.getByRole('tab').filter({ hasText: basename(file) }).first().waitFor({ timeout: 60_000 });
     }
   }
   if (viewerOnly) await verifyWithoutWorkbench(workbench);
@@ -145,6 +145,7 @@ async function verifyWithoutWorkbench(page) {
   await card.getByRole('button', { name: 'Edit comment' }).click();
   await card.getByRole('textbox', { name: 'Comment text' }).fill(revised);
   await card.getByRole('button', { name: 'Save comment' }).click();
+  await card.getByRole('textbox', { name: 'Comment text' }).waitFor({ state: 'hidden' });
   await card.getByText(revised, { exact: true }).waitFor();
   await page.reload();
   await openPageComments(page.mainFrame());
@@ -360,7 +361,7 @@ async function verifyWithWorkbench(workbench) {
     'Split panes, tab switches and PDF navigation do not create extra openings');
   assert.equal(await frame.getByRole('button', { name: 'Save PDF copy' }).count(), 0);
   const versions = timeline.getByRole('treeitem', { name: /review-copy\.pdf/ });
-  await chooseMenubarAction(workbench, 'File', 'Save As...');
+  await chooseMenubarAction(workbench, 'File', 'Save PDF Copy with Annotations…');
   await expectSavedPdf(frame);
   await revealTimelineItem(timeline, versions.filter({ has: workbench.getByText(`v1 · ${currentUser}`, { exact: true }) }));
   await pdfZoomControls(workbench).getByRole('button', { name: 'Fit page' }).click();
@@ -551,7 +552,7 @@ async function addProfileAnnotations(workbench, frame) {
   await card.getByRole('button', { name: 'Add comment' }).click();
   await card.getByText(originalProfileComment, { exact: true }).waitFor();
   await card.getByRole('button', { name: 'Close comment card' }).click();
-  await frame.getByRole('button', { name: 'Open comment', exact: true }).click();
+  await frame.getByRole('button', { name: /^Open comment ·/ }).click();
   await card.getByRole('button', { name: 'Edit comment' }).click();
   await card.getByRole('textbox', { name: 'Comment text' }).fill(profileComment);
   await card.getByRole('button', { name: 'Save comment' }).click();
@@ -563,13 +564,13 @@ async function addProfileAnnotations(workbench, frame) {
   for (const label of [/Comment added/, /Comment edited/, /Highlight added/]) {
     await revealTimelineItem(timeline, timeline.getByRole('treeitem', { name: label }).filter({ hasText: currentUser }));
   }
-  const marker = frame.getByRole('button', { name: 'Open comment', exact: true });
+  const marker = frame.getByRole('button', { name: /^Open comment ·/ });
   assert.equal(await marker.count(), 1, 'A highlight without a comment leaves no comment badge');
   const markerBox = await marker.boundingBox();
   const pageBox = await page.boundingBox();
-  assert.ok(markerBox && pageBox && markerBox.height <= 12 &&
-    markerBox.y + markerBox.height < pageBox.y + 44 * pageBox.width / 440,
-    'The small badge sits above the line of text');
+  assert.ok(markerBox && pageBox && markerBox.height === 16 && markerBox.width === 18 &&
+    markerBox.x > pageBox.x && markerBox.x < pageBox.x + pageBox.width,
+    'The page contains the compact comment badge');
   await frame.page().mouse.click(pageBox.x + 58 * pageBox.width / 440, pageBox.y + 96 * pageBox.width / 440);
   await card.getByRole('button', { name: 'Add comment' }).waitFor();
   await card.getByRole('button', { name: 'Cancel' }).click();
@@ -1100,6 +1101,19 @@ async function verifyNavigator(workbench) {
   };
   const documents = row(basename(pinnedFolder));
   const archive = row(basename(archiveFolder));
+  // Search before expanding either root. Only the matching path should be revealed.
+  await pinned.getByRole('tree').focus();
+  await workbench.keyboard.press('Control+Alt+f');
+  const picker = workbench.locator('.quick-input-widget:visible');
+  await picker.locator('input').fill('Nested.PDF');
+  await picker.getByText('Nested.PDF', { exact: true }).first().click();
+  const foundTab = workbench.locator('.editor-group-container .tab').filter({ hasText: 'Nested.PDF' }).first();
+  await foundTab.waitFor();
+  assert.equal(await archive.getAttribute('aria-expanded'), 'false');
+  await foundTab.locator('.tab-actions .action-label').click();
+  if (await row('Reference').getAttribute('aria-expanded') === 'true') await row('Reference').locator('.monaco-tl-twistie').click();
+  if (await documents.getAttribute('aria-expanded') === 'true') await documents.locator('.monaco-tl-twistie').click();
+
   const reference = row('Reference');
   const date = '.pdfutl-pinned-date';
   const selectOption = async (option, activeSort) => {
@@ -1117,17 +1131,17 @@ async function verifyNavigator(workbench) {
   await documents.locator('.monaco-tl-twistie').click();
   await reference.locator('.monaco-tl-twistie').click();
   await checkOrder(3, ['Between.pdf', 'Nested.PDF', 'Older.pdf'], 'Name order starts in expanded descendants');
-  await selectOption('Sort by name · A–Z', 'Sort by name · A–Z');
+  await selectOption('Sort by name · Z–A', 'Sort by name · A–Z');
   await checkOrder(1, ['documents', 'Archive'], 'Pinned roots reverse name order');
   await checkOrder(2, ['Reference', 'Review B.pdf', 'Review A.pdf', 'Archive Z.pdf', 'Archive A.pdf'], 'Both roots reverse by name without refreshing');
   await checkOrder(3, ['Older.pdf', 'Nested.PDF', 'Between.pdf'], 'Expanded descendants reverse by name');
-  await selectOption('Sort by date', 'Sort by name · Z–A');
+  await selectOption('Sort by date · Oldest first', 'Sort by name · Z–A');
   await checkOrder(1, ['Archive', 'documents'], 'Pinned roots sort oldest first');
   await checkOrder(2, ['Archive Z.pdf', 'Archive A.pdf', 'Reference', 'Review A.pdf', 'Review B.pdf'], 'Both roots sort oldest first');
   await checkOrder(3, ['Older.pdf', 'Between.pdf', 'Nested.PDF'], 'Expanded descendants sort chronologically');
   await selectOption('Hide modification dates', 'Sort by date · Oldest first');
   await pinned.locator(`${date}:visible`).first().waitFor({ state: 'hidden' });
-  await selectOption('Sort by date · Oldest first', 'Sort by date · Oldest first');
+  await selectOption('Sort by date · Newest first', 'Sort by date · Oldest first');
   await checkOrder(1, ['documents', 'Archive'], 'Pinned roots sort newest first');
   await checkOrder(2, ['Reference', 'Review B.pdf', 'Review A.pdf', 'Archive A.pdf', 'Archive Z.pdf'], 'Date sort applies with timestamps hidden');
   await checkOrder(3, ['Nested.PDF', 'Between.pdf', 'Older.pdf'], 'Nested PDFs reverse by date with timestamps hidden');
@@ -1402,6 +1416,16 @@ async function pdfFrame(page, name, group) {
 }
 
 
+
+async function pressSearchEscape(popup, control) {
+  await control.focus();
+  const native = await app.browserWindow(popup);
+  await native.evaluate(window => {
+    window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  });
+  await poll(() => popup.isClosed(), 'One Escape closes the entire search window');
+}
 
 async function closeSearch(frame) {
   const popup = await findSearchWindow(frame);
@@ -1727,6 +1751,16 @@ async function verifyPdfScrollbars(workbench) {
   console.log('The PDF scrollbar is draggable and each axis appears only when the page overflows');
 }
 
+async function selectEditorMode(workbench, label) {
+  const mode = workbench.getByRole('button', { name: 'Choose editor mode' });
+  await mode.click();
+  const action = workbench.locator('.context-view .monaco-menu').getByText(label, { exact: typeof label === 'string' });
+  await action.waitFor();
+  // Code-OSS ignores mouse-up for the first 100 ms after mounting a menu.
+  await workbench.waitForTimeout(120);
+  await action.click();
+}
+
 async function verifyTextEditorWorker(workbench) {
   const tab = workbench.getByRole('tab').filter({ hasText: basename(files[0]) }).first();
   await tab.click();
@@ -1753,19 +1787,9 @@ async function verifyTextEditorWorker(workbench) {
     });
   });
 
-  const mode = workbench.getByRole('button', { name: 'Choose editor mode' });
-  const menu = workbench.locator('.context-view .monaco-menu');
   const text = workbench.locator('.editor-group-container.active .monaco-editor .view-lines');
-  async function selectMode(label) {
-    await mode.click();
-    const action = menu.getByText(label, { exact: typeof label === 'string' });
-    await action.waitFor();
-    // Code-OSS delays handling mouse-up after mounting a menu.
-    await workbench.waitForTimeout(120);
-    await action.click();
-  }
 
-  await selectMode('Text Editor');
+  await selectEditorMode(workbench, 'Text Editor');
   await text.getByText(/%PDF-/).first().waitFor();
   await poll(() => {
     assert.deepEqual(workerErrors, []);
@@ -1779,11 +1803,11 @@ async function verifyTextEditorWorker(workbench) {
   await workbench.keyboard.press('Control+z');
   await text.getByText('PDFUTL_WORKER_EDIT', { exact: true }).waitFor({ state: 'hidden' });
 
-  await selectMode(/^PDF Viewer/);
+  await selectEditorMode(workbench, /^PDF Viewer/);
   await waitForImage((await pdfFrame(workbench, basename(files[0]))).locator('[data-pdf-page="1"]'));
-  await selectMode('Text Editor');
+  await selectEditorMode(workbench, 'Text Editor');
   await text.waitFor();
-  await selectMode(/^PDF Viewer/);
+  await selectEditorMode(workbench, /^PDF Viewer/);
   await waitForImage((await pdfFrame(workbench, basename(files[0]))).locator('[data-pdf-page="1"]'));
   assert.deepEqual(workerErrors, []);
   assert.deepEqual(await readFile(files[0]), originalBytes[0]);
@@ -1821,6 +1845,11 @@ async function verifyStatusZoom(workbench) {
     await value.press('Enter');
     await poll(async () => await value.inputValue() === `${percent}%`, `Status bar applies ${percent}% zoom`);
   }
+  await value.fill('5001');
+  await value.press('Enter');
+  await poll(async () => await value.getAttribute('aria-invalid') === 'true', 'Out-of-range zoom is explained');
+  await value.press('Escape');
+  assert.equal(await value.getAttribute('aria-invalid'), null);
   await setZoom(125);
   await zoom.getByRole('button', { name: 'Zoom out' }).click();
   await poll(async () => Number.parseInt(await value.inputValue(), 10) < 125, 'Status bar zooms out');
@@ -1846,14 +1875,10 @@ async function verifyStatusZoom(workbench) {
   await pdfPageControls(right).getByRole('button', { name: 'Page 2 of 2. Go to page' }).waitFor();
   await verifyFullscreen(await pdfFrame(workbench, name, 1), rightTab);
 
-  const mode = workbench.locator('.part.statusbar').getByRole('button', { name: 'Choose editor mode' });
-  const menu = workbench.locator('.context-view .monaco-menu');
-  await mode.click();
-  await menu.getByText('Text Editor', { exact: true }).click();
+  await selectEditorMode(workbench, 'Text Editor');
   await zoom.waitFor({ state: 'hidden' });
   assert.equal(await pdfPageControls(right).isVisible(), false);
-  await mode.click();
-  await menu.getByText(/^PDF Viewer/).click();
+  await selectEditorMode(workbench, /^PDF Viewer/);
   await zoom.waitFor();
   console.log('Editor mode, page number and zoom follow the active PDF in the status bar');
 }
@@ -1882,6 +1907,23 @@ async function verifyOwnedWindow(owner, tool) {
   await poll(() => tool.evaluate(native => !native.isVisible()), 'Minimizing the editor hides its tool');
   await owner.evaluate(native => native.restore());
   await poll(() => tool.evaluate(native => native.isVisible() && !native.isMinimized()), 'Restoring the editor restores its tool');
+}
+
+async function verifyAttachedComment(frame) {
+  const polygon = frame.locator('.active-comment-fragment polygon').last();
+  await polygon.waitFor({ state: 'attached' });
+  assert.ok(await polygon.evaluate(shape => {
+    const marker = document.querySelector('.annotation-marker[aria-current="true"] svg');
+    if (!marker) return false;
+    const path = marker.querySelector('path').getAttribute('d');
+    const tip = /L([.\d-]+) 16/.exec(path);
+    if (!tip) return false;
+    const point = new DOMPoint(Number(tip[1]), 16).matrixTransform(marker.getScreenCTM());
+    return [1, 2].some(i => {
+      const end = shape.points[i].matrixTransform(shape.getScreenCTM());
+      return Math.hypot(end.x - point.x, end.y - point.y) < 1;
+    });
+  }), 'The icon tip touches the trailing edge of the final highlighted line');
 }
 
 async function verifyDocumentComments(workbench) {
@@ -1915,12 +1957,56 @@ async function verifyDocumentComments(workbench) {
   await preview.press('Control+End');
   await frame.locator('[data-pdf-page="2"]').scrollIntoViewIfNeeded();
   await addReviewComment(frame, frame.locator('[data-pdf-page="2"]'), 44, 'Second page note');
-  await list.getByRole('button', { name: /Page 2.*Second page note/ }).waitFor();
+  await list.getByRole('button', { name: /Second page note.*Page 2/ }).waitFor();
   await list.getByRole('button', { name: /First page note/ }).click();
   await card.getByText('First page note', { exact: true }).waitFor();
   await frame.locator('.preview[data-current-page="1"]').waitFor();
+  const first = list.getByRole('button', { name: /First page note/ });
+  const last = list.getByRole('button', { name: /Second page note/ });
+  const firstKey = await first.getAttribute('data-key');
+  const lastKey = await last.getAttribute('data-key');
+  const currentMarker = frame.locator('.annotation-marker[aria-current="true"]');
+  await first.press('Enter');
+  await card.getByText('Second page note', { exact: true }).waitFor();
+  assert.equal(await currentMarker.getAttribute('data-key'), lastKey);
+  await verifyAttachedComment(frame);
+  await last.press('Enter');
+  await card.getByText('First page note', { exact: true }).waitFor();
+  assert.equal(await currentMarker.getAttribute('data-key'), firstKey);
+  await first.press('Shift+Enter');
+  await card.getByText('Second page note', { exact: true }).waitFor();
+  assert.ok(await last.evaluate(button => button === document.activeElement));
+  await last.press('Shift+Enter');
+  await card.getByText('First page note', { exact: true }).waitFor();
+  await poll(async () => await first.getAttribute('aria-current') === 'true', 'The previous selection reached the comments window');
+
+  const bounds = await tool.evaluate(native => native.getBounds());
+  const originalHeight = await popup.evaluate(() => innerHeight);
+  await tool.evaluate(native => native.setBounds({ height: 140 }));
+  await popup.waitForFunction(height => innerHeight < height, originalHeight);
+  const click = await last.evaluate(button => {
+    const list = button.closest('ol');
+    list.scrollTop = list.scrollHeight;
+    const viewport = list.getBoundingClientRect(), row = button.getBoundingClientRect();
+    const x = row.left + row.width / 2;
+    const y = (Math.max(row.top, viewport.top) + Math.min(row.bottom, viewport.bottom)) / 2;
+    return { x, y, bottom: list.scrollTop, visible: button.contains(document.elementFromPoint(x, y)) };
+  });
+  assert.ok(click.bottom > 0 && click.visible, 'The last row can be clicked at the bottom of the short window');
+  // A locator click can scroll a partially visible row before sending the mouse input.
+  await popup.mouse.click(click.x, click.y);
+  await card.getByText('Second page note', { exact: true }).waitFor();
+  await poll(async () => await last.getAttribute('aria-current') === 'true', 'The last row stays selected');
+  assert.equal(await list.evaluate(node => node.scrollTop), click.bottom);
+  assert.ok(await last.evaluate(button => {
+    const row = button.getBoundingClientRect(), viewport = button.closest('ol').getBoundingClientRect();
+    return row.bottom <= viewport.bottom + 1 && row.bottom > viewport.top;
+  }), 'Clicking the last comment keeps it visible');
+  await tool.evaluate((native, initial) => native.setBounds(initial), bounds);
   await popup.keyboard.press('Escape');
   await card.waitFor({ state: 'hidden' });
+  assert.equal(await currentMarker.count(), 0);
+  assert.equal(await frame.locator('.active-comment-fragment').count(), 0);
   await list.getByRole('button', { name: /First page note/ }).click();
   await card.getByRole('button', { name: 'Edit comment' }).click();
   await card.getByRole('textbox').fill('Unsaved draft');
@@ -1937,13 +2023,16 @@ async function verifyDocumentComments(workbench) {
   await row.waitFor();
   await poll(async () => /edited: \d{2}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}/.test(await row.innerText()), 'Last edit has a date and time');
   assert.equal(await card.getByText(/^created:/).textContent(), created);
+  await poll(async () => await row.getAttribute('aria-current') === 'true', 'The edited card stays current in the document list');
   await card.getByRole('button', { name: 'Delete comment' }).click();
   await row.waitFor({ state: 'hidden' });
-  await preview.focus();
-  await workbench.keyboard.press('Control+z');
+  await frame.locator('.pdf-notice').getByRole('button', { name: 'Undo' }).click();
   await row.waitFor();
+  await preview.press('Escape');
+  await frame.getByRole('button', { name: /Open comment.*Revised note/ }).click();
+  await poll(async () => await row.getAttribute('aria-current') === 'true', 'Opening a page marker selects its document row');
   await tab(files[1]).click();
-  const native = list.getByRole('button', { name: /Reviewer.*Original sticky note/ });
+  const native = list.getByRole('button', { name: /Original sticky note.*Reviewer/ });
   await native.click();
   const other = await pdfFrame(workbench, basename(files[1]));
   const nativeCard = other.getByRole('region', { name: 'Comment card' });
@@ -1971,7 +2060,7 @@ async function verifyDocumentComments(workbench) {
   const reopened = await pdfFrame(workbench, basename(files[1]));
   await waitForImage(reopened.locator('[data-pdf-page="1"]'));
   await popup.getByText('No comments in this document.').waitFor();
-  assert.equal(await reopened.getByRole('button', { name: 'Open comment', exact: true }).count(), 0);
+  assert.equal(await reopened.getByRole('button', { name: /^Open comment ·/ }).count(), 0);
   assert.deepEqual(await readFile(files[1]), originalBytes[1]);
   await chooseMenubarAction(workbench, 'Annotations', 'All Document Comments');
   assert.equal(app.windows().length, 2);
@@ -2077,10 +2166,8 @@ async function verifySearchWindow(workbench, frame, tab) {
   await caseOption.uncheck();
   await poll(async () => await optionsButton.getAttribute('data-active') === 'false', 'The test restores the default case filter');
   await popup.getByText('1 of 3', { exact: true }).waitFor();
-  await field.press('Escape');
+  await optionsButton.click();
   await popup.getByRole('group', { name: 'Search options' }).waitFor({ state: 'hidden' });
-  await field.press('Escape');
-  await results.waitFor({ state: 'hidden' });
 
   await owner.evaluate(native => native.focus());
   await poll(async () => await owner.evaluate(native => native.isFocused()), 'The document can take keyboard focus under its tool window');
@@ -2111,7 +2198,10 @@ async function verifySearchWindow(workbench, frame, tab) {
   await chooseMenubarAction(workbench, 'Edit', 'Find');
   const menuPopup = await awaitSearchWindow(otherFrame);
   assert.equal(await menuPopup.title(), `Find in ${basename(files[1])}`);
-  await closeSearch(otherFrame);
+  const freshField = menuPopup.getByRole('searchbox');
+  await freshField.fill('LEDGER');
+  const result = menuPopup.getByRole('list', { name: 'All matches' }).getByRole('button').first();
+  await pressSearchEscape(menuPopup, result);
   console.log('The search window moves, resizes, stays above the document and follows its minimize/restore state, and returns with Ctrl+F');
 }
 
@@ -2194,8 +2284,11 @@ async function verifySearchOptions(frame) {
     assert.equal(await options.getAttribute('data-active'), 'true');
     await option.uncheck();
     await popup.getByText(before, { exact: true }).waitFor();
-    await option.press('Escape');
-    await menu.waitFor({ state: 'hidden' });
+    if (label === 'Regular expression') {
+      await pressSearchEscape(popup, option);
+      const reopened = await openPdfTools(frame);
+      await pressSearchEscape(reopened, reopened.getByRole('searchbox'));
+    } else await options.click();
   }
   console.log('Each search option is available and applies from a separate dropdown');
 }

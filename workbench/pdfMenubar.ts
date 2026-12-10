@@ -74,6 +74,17 @@ addCommand(annotationsMenu, 'pdfutl.addComment', localize('pdfutl.addComment', "
 addCommand(annotationsMenu, 'pdfutl.openDocumentComments', localize('pdfutl.allComments', "All Document C&&omments"), '2_views', 2);
 addCommand(annotationsMenu, 'pdfutl.togglePageComments', localize('pdfutl.pageComments', "Comments on Current &&Page"), '2_views', 1);
 
+MenuRegistry.appendMenuItem(MenuId.MenubarFileMenu, {
+	command: { id: 'pdfutl.saveAnnotatedCopy', title: 'Save PDF Copy with Annotations…' },
+	when: activePdf, group: '4_save', order: 2,
+});
+MenuRegistry.appendMenuItem(MenuId.MenubarHelpMenu, {
+	command: { id: 'pdfutl.pdfShortcuts', title: 'PDF Keyboard Shortcuts' }, group: '1_welcome', order: 1,
+});
+MenuRegistry.appendMenuItem(MenuId.MenubarPreferencesMenu, {
+	command: { id: 'pdfutl.pdfSettings', title: 'PDF Preferences…' }, group: '1_settings', order: 0,
+});
+
 const diagnosticsMenu = new MenuId('PdfutlMenubarDiagnosticsMenu');
 MenuRegistry.appendMenuItem(MenuId.MenubarHelpMenu, {
 	submenu: diagnosticsMenu,

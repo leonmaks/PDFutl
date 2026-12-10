@@ -5,7 +5,7 @@ import type { PdfZoomCommand, PdfStatusState } from './pdfStatusProtocol';
 import type { PdfAnnotationActivity, PdfAnnotationUndo, PdfFragment, PdfReadingPosition, SavedPdfCommentEdit, SavedPdfHighlight } from './pdfAnnotationActivity';
 
 export type ViewerMessage =
-  | { type: 'ready' }
+  | { type: 'ready' | 'openAnotherPdf' | 'saveAnnotatedCopy' | 'requestReadingHint' }
   | { type: 'opened' }
   | { type: 'toggleFullscreen' }
   | { type: 'exitFullscreen' }
@@ -33,11 +33,12 @@ export type HostMessage =
   | PdfViewCommand
   | PdfCommentsRequest
   | PdfSearchRequest
+  | { type: 'showReadingHint' }
   | { type: 'pdfutl.requestStatus' }
   | { type: 'pdfutl.goToPdfPage'; page: number }
   | { type: 'pdfutl.fullscreen'; active: boolean }
   | { type: 'pdfutl.cleanReading'; active: boolean }
   | { type: 'exportPdf'; requestId: string }
-  | { type: 'annotationSaveResult'; id: string; error?: string }
-  | { type: 'error'; message: string }
+  | { type: 'annotationSaveResult'; id: string; showStorageHint?: boolean; deleted?: boolean; error?: string }
+  | { type: 'error'; message: string; name?: string; retryable?: boolean }
   | { type: 'saved'; name: string };

@@ -105,10 +105,12 @@ function prepare() {
       (_, platform) => electronArchiveHashes[platform] + ' *electron-v' + electronVersion + '-' + platform + '.zip');
   if (patched !== checksums) writeFileSync(checksumFile, patched);
 
+  prepareElectronApis();
   restoreSidebarActions();
   preparePdfMenubar();
   prepareEditorSplitFrames();
   preparePdfTimelinePresentation();
+  preparePdfReadingChrome();
   preparePdfOpenTracking();
   preparePdfOpenOrder();
   prepareNavigatorSections();
@@ -485,6 +487,8 @@ function preparePdfEditorToolbar() {
   if (!existsSync(nativeTarget) || !helper.equals(readFileSync(nativeTarget))) writeFileSync(nativeTarget, helper);
   patchCodeOssSource('platform/native/common/native.ts', source => source.includes('setPdfToolOwner(') ? source :
     source.replace('\tgetCursorScreenPoint(', '\tsetPdfToolOwner(toolId: number, ownerId: number): Promise<void>;\n\tgetCursorScreenPoint('));
+  patchCodeOssSource('workbench/test/electron-browser/workbenchTestServices.ts', source => source.includes('async setPdfToolOwner(') ? source :
+    source.replace('\tasync getCursorScreenPoint(', '\tasync setPdfToolOwner(): Promise<void> { }\n\tasync getCursorScreenPoint('));
   patchCodeOssSource(nativeFolder + '/nativeHostMainService.ts', source => source.includes('async setPdfToolOwner(') ? source :
     "import { attachPdfToolWindow } from './pdfToolOwner.js';\n" + source.replace('\tasync getCursorScreenPoint(', `\tasync setPdfToolOwner(windowId: number | undefined, toolId: number, ownerId: number): Promise<void> {
 		const auxiliary = this.auxiliaryWindowsMainService.getWindows().find(w => w.id === toolId && w.parentId === windowId);
@@ -582,6 +586,12 @@ function preparePdfWindowZoom() {
 }
 
 function preparePdfTimelinePresentation() {
+  patchCodeOssSource('workbench/api/common/extHostTimeline.ts', source => source.replace(
+    'command: item.command ? this._commandConverter.toInternal(item.command, this._commandDisposables) : undefined,',
+    `// A visible PDF activity can outlive a provider refresh. Its URI string and fragment travel with the row.
+			command: this.id === 'pdfutl.savedCopies' && item.command?.command === 'pdfutl.openAnnotationActivity'
+				? { id: item.command.command, title: item.command.title, arguments: item.command.arguments }
+				: item.command ? this._commandConverter.toInternal(item.command, this._commandDisposables) : undefined,`));
   const timelineDir = 'workbench/contrib/timeline/browser';
   const files = [
     ['extension/src/pdfTimelineDate.ts', 'pdfTimelineDate.ts'],
@@ -610,6 +620,45 @@ import { renderPdfTimelineTimestamp } from './pdfTimelineTimestamp.js';`)
 		}
 		template.timestamp.parentElement!.classList.toggle('timeline-timestamp--duplicate', !usePdfTimestamp && isTimelineItem(item) && item.hideRelativeTime);`);
   });
+}
+
+function prepareElectronApis() {
+  const nativeFolder = 'platform/native/electron-main';
+  copyFileSync(join(root, 'workbench', 'electronClipboard.ts'), join(codeOss, 'src', 'vs', nativeFolder, 'electronClipboard.ts'));
+  patchCodeOssSource(nativeFolder + '/nativeHostMainService.ts', source => source
+    .replace("import { app, BrowserWindow, clipboard, contentTracing", "import { nativeFormat, readClipboardData, readClipboardPng, systemClipboard, writeClipboardData } from './electronClipboard.js';\nimport { app, BrowserWindow, contentTracing")
+    .replace('const clipboardText = clipboard.readText(type);', 'const clipboardText = await systemClipboard(type).readText();')
+    .replace('clipboard.readImage().toPNG()', 'readClipboardPng()')
+    .replace('clipboard.writeImage(nativeImage.createFromBuffer(Buffer.from(data.buffer)));', "return writeClipboardData('image/png', nativeImage.createFromBuffer(Buffer.from(data.buffer)).toPNG());")
+    .replace('clipboard.writeText(text, type)', 'systemClipboard(type).writeText(text)')
+    .replace('clipboard.readFindText()', "(await readClipboardData('electron application/findtext'))?.text() ?? ''")
+    .replace('clipboard.writeFindText(text)', "writeClipboardData('electron application/findtext', text)")
+    .replace('clipboard.writeBuffer(format, Buffer.from(buffer.buffer), type)', 'writeClipboardData(nativeFormat(format), buffer.buffer, type)')
+    .replace('return VSBuffer.wrap(clipboard.readBuffer(format));', 'const data = await readClipboardData(nativeFormat(format));\n\t\treturn data ? VSBuffer.wrap(new Uint8Array(await data.arrayBuffer())) : VSBuffer.alloc(0);')
+    .replace('clipboard.has(format, type)', 'systemClipboard(type).has(nativeFormat(format))')
+    .replace(/await contentTracing\.enableHeapProfiling\(\);\s*await contentTracing\.startRecording\(\{/, 'await contentTracing.startRecording({\n\t\t\t\tnativeHeapProfiling: {},'));
+  patchCodeOssSource('platform/browserView/electron-main/browserViewMainService.ts', source => source
+    .replace('import { clipboard, Menu,', 'import { clipboard, ClipboardItem, Menu,')
+    .replace(/clipboard\.write\(\{\s*text: params\.linkURL,\s*html: ([^\r\n]+)\s*\}\);/,
+      "void clipboard.write([new ClipboardItem({\n\t\t\t\t\t\t'text/plain': params.linkURL!,\n\t\t\t\t\t\t'text/html': $1\n\t\t\t\t\t})]);"));
+}
+
+function preparePdfReadingChrome() {
+  patchCodeOssSource('workbench/browser/parts/titlebar/windowTitle.ts', source => source.replace(
+    "localize('commandCenterLabel.search', \"Search\")", "localize('pdfutl.commandCenter', \"Go to File / Command…\")"));
+  patchCodeOssSource('workbench/contrib/timeline/browser/timelinePane.ts', source => source.replace(
+    'renderPdfTimelineTimestamp(template.timestamp, item.timestamp, template.elementDisposables)',
+    'renderPdfTimelineTimestamp(template.timestamp, item.timestamp, getLabel(item), template.elementDisposables)'));
+  patchCodeOssSource('workbench/browser/parts/editor/editorGroupWatermark.ts', source => source
+    .replace(/const emptyWindowEntries: WatermarkEntry\[\] = coalesce\(\[[\s\S]*?\]\);/,
+      "const emptyWindowEntries: WatermarkEntry[] = [{ ...openFile, text: localize('pdfutl.openPdf', 'Open PDF…') }, openRecent, { ...openFolder, text: localize('pdfutl.pinFolder', 'Pin Folder…'), id: 'pdfutl.pinFolder' }, showCommands];")
+    .replace("import { coalesce, shuffle }", "import { shuffle }")
+    .replace("import { isMacintosh, isWeb, OS }", "import { isWeb, OS }")
+    .replace(/const (?:openFileOrFolder|newUntitledFile): WatermarkEntry = \{[^}]*?\};\r?\n/g, '')
+    .replace('.filter(entry => !!CommandsRegistry.getCommand(entry.id))', ".filter(entry => entry.id === 'pdfutl.pinFolder' || !!CommandsRegistry.getCommand(entry.id))")
+    .replace('.filter(entry => !!this.keybindingService.lookupKeybinding(entry.id))', ".filter(entry => entry.id === 'pdfutl.pinFolder' || !!this.keybindingService.lookupKeybinding(entry.id))")
+    .replace('entry: WatermarkEntry; keybinding: ResolvedKeybinding }', 'entry: WatermarkEntry; keybinding: ResolvedKeybinding | undefined }')
+    .replace('if (keybinding) {', "if (keybinding || entry.id === 'pdfutl.pinFolder') {"));
 }
 
 function prepareEditorSplitFrames() {

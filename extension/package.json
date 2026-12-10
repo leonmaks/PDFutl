@@ -2,7 +2,7 @@
   "name": "pdfutl-viewer",
   "displayName": "PDF Viewer",
   "publisher": "pdfutl",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "engines": { "vscode": "^1.105.0" },
   "main": "./dist/host.cjs",
   "activationEvents": ["onStartupFinished", "onCustomEditor:pdfutl.viewer"],
@@ -11,6 +11,13 @@
     "themes": [
       { "id": "PDFutl Darcula", "label": "Darcula", "uiTheme": "vs-dark", "path": "./dist/themes/darcula.json" }
     ],
+    "configuration": {
+      "title": "PDFutl",
+      "properties": {
+        "pdfutl.showAnnotationStorageHint": { "type": "boolean", "default": true, "description": "Explain on the first change that annotations are saved in the profile. Use Save PDF Copy with Annotations to share them." },
+        "pdfutl.showReadingShortcut": { "type": "boolean", "default": true, "description": "Show the return shortcut the first time clean reading is opened." }
+      }
+    },
     "configurationDefaults": {
       "workbench.colorTheme": "PDFutl Darcula"
     },
@@ -27,8 +34,12 @@
       { "command": "pdfutl.addComment", "title": "Add PDF Comment", "enablement": "activeCustomEditorId == pdfutl.viewer" },
       { "command": "pdfutl.highlightSelection", "title": "Highlight PDF Selection", "enablement": "activeCustomEditorId == pdfutl.viewer" },
       { "command": "pdfutl.togglePageComments", "title": "Toggle PDF Page Comments" },
+      { "command": "pdfutl.findPinnedFile", "title": "Find file in pinned folders…" },
+      { "command": "pdfutl.pdfShortcuts", "title": "PDF Keyboard Shortcuts" },
+      { "command": "pdfutl.pdfSettings", "title": "PDF Preferences" },
+      { "command": "pdfutl.saveAnnotatedCopy", "title": "Save PDF Copy with Annotations…", "enablement": "activeCustomEditorId == pdfutl.viewer" },
       { "command": "pdfutl.pinFolder", "title": "Pin Folder…", "icon": "$(add)" },
-      { "command": "pdfutl.unpinFolder", "title": "Unpin Folder", "icon": "$(close)" },
+      { "command": "pdfutl.unpinFolder", "title": "Unpin Folder · keep on disk", "icon": "$(close)" },
       { "command": "pdfutl.refreshPinnedFolders", "title": "Refresh Pinned Folders", "icon": "$(refresh)" }
     ],
     "views": {
@@ -52,6 +63,8 @@
       ]
     },
     "keybindings": [
+      { "command": "pdfutl.findPinnedFile", "key": "ctrl+alt+f", "when": "focusedView == pdfutl.pinnedFolders && !inputFocus" },
+      { "command": "pdfutl.pdfSettings", "key": "ctrl+,", "when": "activeCustomEditorId == pdfutl.viewer && !inSettingsEditor" },
       { "command": "pdfutl.find", "key": "ctrl+f", "when": "activeCustomEditorId == pdfutl.viewer" },
       { "command": "pdfutl.openDocumentComments", "key": "ctrl+alt+m", "when": "activeCustomEditorId == pdfutl.viewer" },
       { "command": "pdfutl.goToPage", "key": "ctrl+g", "when": "activeCustomEditorId == pdfutl.viewer" },

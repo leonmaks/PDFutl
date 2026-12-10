@@ -292,7 +292,7 @@ export class PdfHistory implements vscode.TimelineProvider, vscode.Disposable {
         id: `annotation-${id}`, timestamp, label, description: `${page} · ${actorName(user)}`,
         tooltip: `${eventName} · ${page}\n${formatPdfTimelineDate(timestamp)}\n${actorName(user)}${isComment ? '\n' + activity.comment : ''}`,
         iconPath: new vscode.ThemeIcon(reverted ? 'discard' : isComment ? 'comment' : 'edit'),
-        command: { title: 'Open PDF fragment', command: openAnnotationActivityCommand, arguments: [vscode.Uri.file(resource), activity.fragment] },
+        command: { title: 'Open PDF fragment', command: openAnnotationActivityCommand, arguments: [vscode.Uri.file(resource).toString(), activity.fragment] },
       };
     });
   }

@@ -23,11 +23,11 @@ type Markup = Extract<Annotation, { subtype: 'highlight' }>;
 type Card = { anchor: AnchorTarget } | { ref: AnnotationRef };
 type AnnotationMessage = Extract<ViewerMessage, { type: 'annotationSaved' }>;
 type UndoEntry = { id: string; previousEditor?: { key: string; name?: string; dates?: CommentDates } };
-type CommentThread = ReturnType<typeof useCommentThreads>[number];
+export type CommentThread = ReturnType<typeof useCommentThreads>[number];
 const markKey = (page: number, name: string) => `${page}:${name}`;
 const hasText = (item: Annotation) => Boolean(item.contents?.trim());
-const hasComment = (thread: CommentThread) => hasText(thread.root) || thread.replies.some(hasText);
-const authorOf = (item: Annotation) => item.author || item.createdBy || 'Unknown author';
+export const hasComment = (thread: CommentThread) => hasText(thread.root) || thread.replies.some(hasText);
+export const authorOf = (item: Annotation) => item.author || item.createdBy || 'Unknown author';
 
 function formatDate(value: string | null) {
   const time = value ? Date.parse(value) : NaN;
@@ -283,11 +283,11 @@ export function usePdfAnnotations(
     });
   }
 
-  function undo() {
+  function undo(expectedId?: string) {
     if (restoring || (!pending.current && !undoEntries.current.length)) return;
     void runChange(async () => {
       const entry = undoEntries.current.at(-1);
-      if (!entry || !history.canUndo()) return;
+      if (!entry || (expectedId && expectedId !== entry.id) || !history.canUndo()) return;
       setError('');
       try {
         await stepAnnotationHistory(history, 'undo');
@@ -322,7 +322,11 @@ export function usePdfAnnotations(
 
   const open = useCallback((item: Annotation, reveal = false) => {
     const root = annotation.comments.getThread(item.ref)?.root ?? item;
-    if (reveal) stage.reveal(root.page, { rect: root.rect, align: { y: 0.4 }, behavior: 'instant' });
+    const bounds = stage.pageRectToViewport(root.page, root.rect);
+    const { width, height } = stage.getViewportSize();
+    if (reveal || !bounds || bounds.x + bounds.width <= 0 || bounds.y + bounds.height <= 0 || bounds.x >= width || bounds.y >= height) {
+      stage.reveal(root.page, { rect: root.rect, align: { y: 0.4 }, behavior: 'instant' });
+    }
     setError('');
     setCard({ ref: item.ref });
   }, [annotation, stage]);
@@ -346,7 +350,7 @@ export function usePdfAnnotations(
   return {
     user, restoring, busy, error, threads, card, open, openAt, startComment, edit, undo, datesFor,
     hasSelection: () => selection.hasSelection(),
-    clearCard,
+    clearCard, lastColor: lastColor.current,
     add: (comment: string, color = lastColor.current) => add(color, comment),
     canAdd: !restoring && !busy && annotation.canCreate(),
     canEdit: (item: Annotation) => !restoring && annotation.comments.canSetText(item.ref),
@@ -368,28 +372,12 @@ function messageOf(reason: unknown): string {
   return reason && typeof reason === 'object' && 'message' in reason ? String(reason.message) : String(reason);
 }
 
-export function CommentIcon() {
-  return <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
-    strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M4 3h8a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H7l-3 3v-3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" />
+export function CommentIcon({ add = false, flipX = false, flipY = false, tipX = 3 }: { add?: boolean; flipX?: boolean; flipY?: boolean; tipX?: number }) {
+  return <svg viewBox="0 0 18 16" width="18" height="16" aria-hidden="true" style={{ transform: "scale(" + (flipX ? -1 : 1) + "," + (flipY ? -1 : 1) + ")" }}>
+    <path d={`M3 1h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H7L${tipX} 16 3 13a2 2 0 0 1-2-2V3a2 2 0 0 1 2-2Z`}
+      fill="var(--pdf-comment-blue, #007acc)" stroke="white" strokeWidth=".8" />
+    <path d={add ? 'M6 7h6M9 4v6' : 'M5 5h8M5 8h6'} stroke="white" strokeWidth="1.5" />
   </svg>;
-}
-
-function CommentBadge({ thread, open }: { thread: CommentThread; open: () => void }) {
-  const item = thread.root;
-  const anchor = useAnnotationAnchor(item.ref);
-  const quad = 'quadPoints' in item && item.quadPoints?.[0];
-  const points = quad ? [quad.upperLeft, quad.upperRight, quad.lowerLeft, quad.lowerRight] : undefined;
-  const top = points && Math.min(...points.map(point => point.y));
-  const right = points && Math.max(...points.map(point => point.x));
-  const lineEnd = anchor && top !== undefined && right !== undefined
-    ? { page: anchor.page, bounds: { x: right, y: top, width: 0, height: 0 } }
-    : anchor;
-  const tooltip = [item, ...thread.replies].filter(hasText)
-    .map(message => `${authorOf(message)}\n${message.contents}`).join('\n\n');
-  return <Anchored anchor={lineEnd} placement={quad ? 'top-start' : 'top-end'} gap={1} pinned>
-    <button className="annotation-chrome annotation-marker" aria-label="Open comment" title={tooltip} onClick={open}><CommentIcon /></button>
-  </Anchored>;
 }
 
 function CommentCard({ thread, selected, anchor, annotations }: { selected?: Annotation; thread?: CommentThread; anchor?: AnchorTarget | null; annotations: PdfAnnotations }) {
@@ -432,8 +420,10 @@ function CommentCard({ thread, selected, anchor, annotations }: { selected?: Ann
         </div>)}
         {item && annotations.canEdit(item) &&
           <div className="annotation-card-actions">
-            <button disabled={annotations.busy} onClick={() => setDraft(item.contents ?? '')}>{existing ? 'Edit comment' : 'Add comment'}</button>
-            {existing && <button disabled={annotations.busy} onClick={() => void annotations.edit(item, '')}>Delete comment</button>}
+            <button className="comment-edit" disabled={annotations.busy} onClick={() => setDraft(item.contents ?? '')}>{existing ? 'Edit comment' : 'Add comment'}</button>
+            {existing && <button className="comment-delete" aria-label="Delete comment" title="Delete comment" disabled={annotations.busy} onClick={() => void annotations.edit(item, '')}>
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M2 4h12M6 4V2h4v2M4 5l1 9h6l1-9M7 6v6m2-6v6" /></svg>
+            </button>}
           </div>}
       </> : <form onSubmit={event => void save(event)}>
         <textarea aria-label="Comment text" rows={3} value={draft} onChange={event => setDraft(event.target.value)} />
@@ -486,16 +476,14 @@ export function PdfAnnotationOverlay({ annotations }: { annotations: PdfAnnotati
     view.replies.some(reply => annotationKey(reply.ref) === selectedKey));
   const selected = thread ? [thread.root, ...thread.replies].find(item => annotationKey(item.ref) === selectedKey) : undefined;
   return <>
-    {annotations.threads.filter(entry => hasComment(entry) && entry !== thread)
-      .map(entry => <CommentBadge key={annotationKey(entry.root.ref)} thread={entry} open={() => annotations.open(entry.root)} />)}
     {!card && annotations.canAdd && <SelectionMenu>
       <div className="annotation-chrome annotation-palette" role="toolbar" aria-label="Highlight palette">
         {colors.map(color => <button key={color.name} className="annotation-swatch" aria-label={`Highlight ${color.name.toLowerCase()}`}
-          title={color.name} onClick={() => void annotations.add('', color.value)}>
-          <span style={{ background: color.value }} />
+          title={color.name} aria-pressed={annotations.lastColor === color.value} onClick={() => void annotations.add('', color.value)}>
+          <span style={{ background: color.value }}>{annotations.lastColor === color.value ? '✓' : ''}</span>
         </button>)}
         <button className="annotation-badge" aria-label="Comment on selection" title="Add comment"
-          onClick={annotations.startComment}><CommentIcon /></button>
+          onClick={annotations.startComment}><CommentIcon add /></button>
       </div>
     </SelectionMenu>}
     {thread ? <CommentCard key={selectedKey} selected={selected} thread={thread} annotations={annotations} /> :

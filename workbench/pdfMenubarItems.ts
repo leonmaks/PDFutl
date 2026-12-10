@@ -1,4 +1,5 @@
 import type { IMenuItem, ISubmenuItem } from './actions.js';
+import { ContextKeyExpr } from '../../contextkey/common/contextkey.js';
 import type { IRecentlyOpened } from '../../workspaces/common/workspaces.js';
 
 // Keep the native menu renderer, actions, context keys and keyboard shortcuts.
@@ -6,11 +7,11 @@ const visibleItems: Record<string, readonly string[]> = {
 	MenubarMainMenu: ['MenubarFileMenu', 'MenubarEditMenu', 'MenubarViewMenu', 'MenubarGoMenu', 'PdfutlMenubarAnnotationsMenu', 'MenubarHelpMenu'],
 	MenubarFileMenu: [
 		'workbench.action.newWindow', 'workbench.action.files.openFile', 'MenubarRecentMenu', 'pdfutl.pinFolder',
-		'workbench.action.files.saveAs', 'MenubarPreferencesMenu', 'workbench.action.closeActiveEditor',
+		'workbench.action.files.saveAs', 'pdfutl.saveAnnotatedCopy', 'MenubarPreferencesMenu', 'workbench.action.closeActiveEditor',
 		'workbench.action.closeWindow', 'workbench.action.quit',
 	],
 	MenubarPreferencesMenu: [
-		'workbench.action.openSettings', 'workbench.action.openGlobalKeybindings', 'ThemesSubMenu',
+		'pdfutl.pdfSettings', 'workbench.action.openSettings', 'workbench.action.openGlobalKeybindings', 'ThemesSubMenu',
 		'workbench.profiles.actions.manageProfiles', 'Profiles',
 	],
 	MenubarEditMenu: [
@@ -44,7 +45,7 @@ const visibleItems: Record<string, readonly string[]> = {
 		'MenubarSwitchEditorMenu', 'MenubarSwitchGroupMenu', 'pdfutl.goToPage',
 	],
 	MenubarHelpMenu: [
-		'workbench.action.getStartedWithAccessibilityFeatures', 'workbench.action.openIssueReporter',
+		'pdfutl.pdfShortcuts', 'workbench.action.getStartedWithAccessibilityFeatures', 'workbench.action.openIssueReporter',
 		'workbench.action.openLicenseUrl', 'workbench.action.showAboutDialog', 'PdfutlMenubarDiagnosticsMenu',
 	],
 };
@@ -54,7 +55,9 @@ export function filterPdfMenubarItems(menu: string, items: Array<IMenuItem | ISu
 		return items;
 	}
 	const allowed = visibleItems[menu];
-	return items.filter(item => allowed.includes('command' in item ? item.command.id : item.submenu.id));
+	return items.filter(item => allowed.includes('command' in item ? item.command.id : item.submenu.id))
+		.map(item => menu === 'MenubarFileMenu' && 'command' in item && item.command.id === 'workbench.action.files.saveAs'
+			? { ...item, when: ContextKeyExpr.and(item.when, ContextKeyExpr.notEquals('activeCustomEditorId', 'pdfutl.viewer')) } : item);
 }
 
 export function localPdfRecents(recentlyOpened: IRecentlyOpened): IRecentlyOpened {

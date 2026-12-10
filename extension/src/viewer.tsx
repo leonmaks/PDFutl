@@ -18,6 +18,7 @@ import type { PdfSearchMessage } from './pdfSearchProtocol';
 import { clampPdfZoom, type PdfStatusState } from './pdfStatusProtocol';
 import { PdfSearch, type PdfSearchHandle } from './pdfSearch';
 import { documentCommentRows, PageComments, PdfAnnotationOverlay, usePdfAnnotations } from './pdfAnnotations';
+import { commentPlacementPlugin, PageCommentMarkers } from './pdfCommentMarkers';
 import './viewer.css';
 
 type SavedPdfView = Pick<StageViewState, 'pageIndex' | 'anchor' | 'zoom'> & { version: 1; user?: string };
@@ -37,6 +38,7 @@ const plugins = [
   searchPlugin({ reveal: { behavior: 'instant' } }),
   annotationPlugin(),
   historyPlugin(),
+  commentPlacementPlugin,
   outlinePlugin(),
 ];
 
@@ -251,6 +253,13 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
   const search = useRef<PdfSearchHandle>(null);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [exportRequest, setExportRequest] = useState<string>();
+  const [hint, setHint] = useState<{ text: string; undoId?: string; export?: boolean }>();
+  useEffect(() => {
+    if (!hint) return;
+    const timer = window.setTimeout(() => setHint(undefined), 9000);
+    return () => clearTimeout(timer);
+  }, [hint]);
+  const [savedCopy, setSavedCopy] = useState('');
   const [notice, setNotice] = useState('');
   const [fragment, setFragment] = useState<PdfFragment>();
   const pendingAnnotation = useRef<{ id: string; resolve: () => void; reject: (reason: Error) => void } | undefined>(undefined);
@@ -263,11 +272,12 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
   const [commentsSubscription, setCommentsSubscription] = useState<{ active: boolean }>();
   const { threads, datesFor, restoring, open: openComment, clearCard } = annotations;
   const cardOpen = Boolean(annotations.card);
+  const activeKey = annotations.card && 'ref' in annotations.card ? annotationKey(annotations.card.ref) : undefined;
   useEffect(() => {
     if (commentsSubscription?.active && !restoring) {
-      bridge.postMessage({ type: 'pdfutl.commentsState', state: { rows: documentCommentRows(threads, datesFor), cardOpen } });
+      bridge.postMessage({ type: 'pdfutl.commentsState', state: { rows: documentCommentRows(threads, datesFor), cardOpen, activeKey } });
     }
-  }, [commentsSubscription, threads, datesFor, restoring, cardOpen]);
+  }, [commentsSubscription, threads, datesFor, restoring, cardOpen, activeKey]);
   useLayoutEffect(() => {
     function select(event: MessageEvent<HostMessage>) {
       const message = event.data;
@@ -316,14 +326,20 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
           if (request?.id !== event.data.id) return;
           pendingAnnotation.current = undefined;
           if (event.data.error) request.reject(new Error(event.data.error));
-          else request.resolve();
+          else {
+            const result = event.data;
+            setHint(result.deleted ? { text: 'Comment deleted', undoId: result.id } : result.showStorageHint ?
+              { text: 'Annotation saved to profile', export: true } : undefined);
+            request.resolve();
+          }
           return;
         }
         case 'exportPdf':
+          setSavedCopy('');
           setNotice('');
           setExportRequest(event.data.requestId);
           return;
-        case 'saved': setNotice(`Saved ${event.data.name}`); break;
+        case 'saved': setSavedCopy('Saved ' + event.data.name); break;
         case 'error': setNotice(event.data.message); break;
         default: return;
       }
@@ -438,6 +454,11 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
   }, [annotations.busy, annotations.restoring, documents, exportRequest, id]);
 
   return <main className="viewer" aria-label={name} data-clean-reading={cleanReading}>
+    <span role="status" className="pdf-announcement">{savedCopy}</span>
+    {hint && <div className="pdf-notice" role="status">{hint.text}
+      {hint.undoId && <button onClick={() => { annotations.undo(hint.undoId); setHint(undefined); }}>Undo</button>}
+      {hint.export && <button onClick={() => { bridge.postMessage({ type: 'saveAnnotatedCopy' }); setHint(undefined); }}>Save PDF copy…</button>}
+    </div>}
     {notice && <div className="status" role="status">{notice}</div>}
     {annotations.error && <div className="status" role="alert">{annotations.error}</div>}
     <div className="reading-area">
@@ -464,6 +485,7 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
           <div className="page-art"><RenderLayer /></div>
           <AnnotationLayer />
           <SelectionLayer />
+          {!cleanReading && <PageCommentMarkers threads={threads} annotations={annotations} />}
           {fragment && page.ref.objectNumber === fragmentPage?.ref.objectNumber && <div className="timeline-fragment" aria-hidden="true" style={{
             left: fragment.rect.x * page.transform.viewScale, top: fragment.rect.y * page.transform.viewScale,
             width: fragment.rect.width * page.transform.viewScale, height: fragment.rect.height * page.transform.viewScale,
@@ -481,6 +503,15 @@ function App() {
     highlights: readonly SavedPdfHighlight[]; commentEdits: readonly SavedPdfCommentEdit[]; unrestored: readonly SavedPdfCommentEdit[];
   }>();
   const [error, setError] = useState('');
+  const [filename, setFilename] = useState('');
+  const [retryable, setRetryable] = useState(false);
+  const cleanReadingRef = useRef(false);
+  const [showReadingHint, setShowReadingHint] = useState(false);
+  useEffect(() => {
+    if (!showReadingHint) return;
+    const timer = setTimeout(() => setShowReadingHint(false), 3500);
+    return () => clearTimeout(timer);
+  }, [showReadingHint]);
   const [fullscreen, setFullscreen] = useState(false);
   const [cleanReading, setCleanReading] = useState(false);
   const fullscreenRef = useRef(false);
@@ -519,10 +550,20 @@ function App() {
       }
       if (message?.type === 'pdfutl.cleanReading') {
         setCleanReading(message.active);
+        if (message.active && !cleanReadingRef.current) bridge.postMessage({ type: 'requestReadingHint' });
+        cleanReadingRef.current = message.active;
+        if (!message.active) setShowReadingHint(false);
         return;
       }
-      if (message?.type === 'error') { if (!session) setError(message.message); return; }
+      if (message?.type === 'showReadingHint') {
+        setShowReadingHint(cleanReadingRef.current);
+        return;
+      }
+      if (message?.type === 'error') { if (message.name) setFilename(message.name); setRetryable(Boolean(message.retryable)); setError(message.message); return; }
       if (message?.type !== 'open') return;
+      setFilename(message.name);
+      setError('');
+      setRetryable(false);
       try {
         const engine = await createPdfEngine();
         const { bytes, unrestored } = await restoreOtherEditors(engine, message.bytes, message.user, message.commentEdits);
@@ -539,7 +580,13 @@ function App() {
     return () => window.removeEventListener('message', receive);
   }, []);
 
-  const failed = (reason: string) => <><UnavailablePdfOutline /><p role="alert" className="status">{reason}</p></>;
+  const failed = (reason: string) => <div className="pdf-error"><UnavailablePdfOutline />
+    <p role="alert"><strong>Could not open {filename || 'PDF'}.</strong></p>
+    {reason.includes('password') && <p>This PDF requires a password.</p>}
+    <button onClick={() => bridge.postMessage({ type: 'openAnotherPdf' })}>Open another PDF…</button>
+    {retryable && <button onClick={() => { setError(''); bridge.postMessage({ type: 'ready' }); }}>Retry</button>}
+    <details><summary>Technical details</summary>{reason}</details>
+  </div>;
   if (error && !session) return failed(error);
   const opening = <p role="status" className="status">Opening PDF…</p>;
   if (!session) return opening;
@@ -548,6 +595,7 @@ function App() {
     renderError={reason => failed(messageOf(reason))}>
     <DocumentGate fallback={opening} error={pdf => failed(messageOf(pdf.error))}
       locked={() => failed('This PDF requires a password.')}>
+      {showReadingHint && <div className="pdf-notice" role="status">Press Ctrl+Shift+F11 to return to the reading controls.</div>}
       <PdfDocument name={session.source.name} user={session.user} highlights={session.highlights} fullscreen={fullscreen}
         cleanReading={cleanReading}
         commentEdits={session.commentEdits} unrestored={session.unrestored} />

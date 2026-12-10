@@ -15,25 +15,18 @@ MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
 	order: 0,
 });
 
-for (const { field, id, label, ascending, descending, order } of [
-	{ field: 'name', id: 'pdfutl.sortPinnedByNameInSection', label: 'Sort by name', ascending: 'A–Z', descending: 'Z–A', order: 1 },
-	{ field: 'date', id: 'pdfutl.sortPinnedByDateInSection', label: 'Sort by date', ascending: 'Oldest first', descending: 'Newest first', order: 2 },
-]) {
-	const byAscending = ContextKeyExpr.equals(`${pdfPinnedFoldersViewId}.sort`, `${field}-asc`);
-	const byDescending = ContextKeyExpr.equals(`${pdfPinnedFoldersViewId}.sort`, `${field}-desc`);
+for (const [index, [sort, title]] of [
+	['name-asc', 'Sort by name · A–Z'], ['name-desc', 'Sort by name · Z–A'],
+	['date-desc', 'Sort by date · Newest first'], ['date-asc', 'Sort by date · Oldest first'],
+].entries()) {
 	MenuRegistry.appendMenuItem(options, {
-		command: { id, title: label, toggled: { condition: byAscending, title: `${label} · ${ascending}` } },
-		when: byDescending.negate(),
-		group: '1_sort',
-		order,
-	});
-	MenuRegistry.appendMenuItem(options, {
-		command: { id, title: `${label} · ${descending}`, toggled: byDescending },
-		when: byDescending,
-		group: '1_sort',
-		order,
+		command: { id: 'pdfutl.sortPinned.' + sort, title, toggled: ContextKeyExpr.equals(pdfPinnedFoldersViewId + '.sort', sort) },
+		group: '1_sort', order: index,
 	});
 }
+MenuRegistry.appendMenuItem(options, {
+	command: { id: 'pdfutl.findPinnedFile', title: 'Find file in pinned folders…' }, group: '3_find', order: 1,
+});
 
 const datesShown = ContextKeyExpr.has(`${pdfPinnedFoldersViewId}.showDates`);
 MenuRegistry.appendMenuItem(options, {

@@ -10,6 +10,7 @@ export interface PdfCommentRow {
 export interface PdfCommentsState {
   rows: readonly PdfCommentRow[];
   cardOpen: boolean;
+  activeKey?: string;
 }
 
 export type PdfCommentsRequest =

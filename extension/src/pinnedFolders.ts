@@ -15,7 +15,7 @@ class Entry extends vscode.TreeItem {
   readonly id: string;
   readonly name: string;
 
-  constructor(readonly uri: vscode.Uri, readonly kind: EntryKind, parent?: Entry) {
+  constructor(readonly uri: vscode.Uri, readonly kind: EntryKind, readonly parent?: Entry) {
     const name = basename(uri.fsPath) || uri.fsPath;
     super(name, kind === 'pdf'
       ? vscode.TreeItemCollapsibleState.None
@@ -95,9 +95,59 @@ class PinnedFolders implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
     return rows.map(row => row.entry);
   }
 
-  async updateSort(field: SortField): Promise<void> {
-    const sort = this.preferences.sort ?? 'name-asc';
-    await this.updateOptions({ sort: sort === `${field}-asc` ? `${field}-desc` : `${field}-asc` });
+  getParent(entry: vscode.TreeItem): Entry | undefined { return entry instanceof Entry ? entry.parent : undefined; }
+
+  async updateSort(sort: SortOrder): Promise<void> { await this.updateOptions({ sort }); }
+
+  async find(view: vscode.TreeView<vscode.TreeItem>): Promise<void> {
+    type Result = vscode.QuickPickItem & { entry: Entry };
+    const picker = vscode.window.createQuickPick<Result>();
+    picker.title = 'Find file in pinned folders';
+    picker.placeholder = 'Search PDF filenames';
+    picker.matchOnDescription = true;
+    picker.busy = true;
+    let closed = false;
+    picker.onDidHide(() => { closed = true; picker.dispose(); });
+    picker.onDidAccept(async () => {
+      const result = picker.selectedItems[0];
+      if (!result) return;
+      picker.hide();
+      try {
+        await view.reveal(result.entry, { select: true, expand: false });
+        await vscode.commands.executeCommand('vscode.openWith', result.entry.uri, 'pdfutl.viewer', { preview: false });
+      } catch (error) {
+        void vscode.window.showWarningMessage('Could not open ' + result.entry.uri.fsPath + '. ' + String(error));
+      }
+    });
+    picker.show();
+    const folders = this.paths.map(path => new Entry(vscode.Uri.file(path), 'pin'));
+    const seen = new Set<string>();
+    const results: Result[] = [];
+    let failed = 0, published = 0, lastUpdate = 0;
+    for (let i = 0; i < folders.length && !closed; i++) {
+      const folder = folders[i];
+      const key = this.pathKey(folder.uri.fsPath);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        const children = await vscode.workspace.fs.readDirectory(folder.uri);
+        for (const [name, type] of children) {
+          const uri = vscode.Uri.joinPath(folder.uri, name);
+          if ((type & vscode.FileType.Directory) && !(type & vscode.FileType.SymbolicLink)) folders.push(new Entry(uri, 'folder', folder));
+          else if ((type & vscode.FileType.File) && /\.pdf$/i.test(name)) {
+            results.push({ label: name, description: folder.uri.fsPath, entry: new Entry(uri, 'pdf', folder) });
+          }
+        }
+      } catch { failed++; }
+      if (!closed && published !== results.length && Date.now() - lastUpdate > 150) {
+        picker.items = results.slice(); published = results.length; lastUpdate = Date.now();
+      }
+    }
+    if (closed) return;
+    picker.items = results;
+    picker.busy = false;
+    picker.title = failed ? 'Find file in pinned folders · incomplete (' + failed + ' unavailable)' : 'Find file in pinned folders';
+    if (!results.length) picker.placeholder = failed ? 'No PDFs found in the accessible folders' : 'No PDF files in pinned folders';
   }
 
   async toggleDates(): Promise<void> {
@@ -154,17 +204,19 @@ class PinnedFolders implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.
 
 export function registerPinnedFolders(context: vscode.ExtensionContext): void {
   const provider = new PinnedFolders(context.globalState);
+  const view = vscode.window.createTreeView(viewId, { treeDataProvider: provider });
   void provider.updateSectionContext();
   context.subscriptions.push(
     provider,
-    vscode.window.registerTreeDataProvider(viewId, provider),
+    view,
+    vscode.commands.registerCommand('pdfutl.findPinnedFile', () => provider.find(view)),
     vscode.commands.registerCommand('pdfutl.pinFolder', () => provider.pin()),
     vscode.commands.registerCommand('pdfutl.unpinFolder', (entry: unknown) => {
       if (entry instanceof Entry && entry.kind === 'pin') return provider.unpin(entry);
     }),
     vscode.commands.registerCommand('pdfutl.refreshPinnedFolders', () => provider.refresh()),
-    vscode.commands.registerCommand('pdfutl.sortPinnedByNameInSection', () => provider.updateSort('name')),
-    vscode.commands.registerCommand('pdfutl.sortPinnedByDateInSection', () => provider.updateSort('date')),
+    ...(['name-asc', 'name-desc', 'date-desc', 'date-asc'] as const).map(sort =>
+      vscode.commands.registerCommand('pdfutl.sortPinned.' + sort, () => provider.updateSort(sort))),
     vscode.commands.registerCommand('pdfutl.togglePinnedDatesInSection', () => provider.toggleDates()),
   );
 }
