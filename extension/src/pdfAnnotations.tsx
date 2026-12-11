@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Anchored, useProjectorBinding, type AnchorTarget } from '@embedpdf/react/anchored';
 import {
   annotationKey, useAnnotation, useAnnotationAnchor, useAnnotationState, useCommentThreads,
@@ -10,7 +10,7 @@ import { SelectionMenu, useSelection } from '@embedpdf/react/selection';
 import { useStage, useStageState } from '@embedpdf/react/stage';
 import { formatPdfTimelineDate } from './pdfTimelineDate';
 import type { PdfCommentRow } from './pdfCommentsProtocol';
-import { pdfCommentKey, type CommentDates, type SavedPdfCommentEdit, type SavedPdfHighlight } from './pdfAnnotationActivity';
+import { pdfCommentKey, type CommentDates, type SavedPdfCommentEdit, type SavedPdfHighlight, type SavedThreadEntry } from './pdfAnnotationActivity';
 import type { ViewerMessage } from './protocol';
 
 const colors = [
@@ -20,16 +20,17 @@ const colors = [
   { name: 'Purple', value: '#c4a4ff' },
 ] as const;
 type Markup = Extract<Annotation, { subtype: 'highlight' }>;
-type Card = { anchor: AnchorTarget } | { ref: AnnotationRef };
+type Card = { anchor: AnchorTarget; id: string } | { ref: AnnotationRef; fromList?: boolean };
 type AnnotationMessage = Extract<ViewerMessage, { type: 'annotationSaved' }>;
-type UndoEntry = { id: string; previousEditor?: { key: string; name?: string; dates?: CommentDates } };
+type UndoEntry = { id: string; previousEditor?: { key: string; name?: string; dates?: CommentDates; child?: SavedThreadEntry; refKey?: string } };
 export type CommentThread = ReturnType<typeof useCommentThreads>[number];
+export const isResolved = (thread: Pick<CommentThread, 'review'>) => thread.review.lastChange?.state === 'completed';
 const markKey = (page: number, name: string) => `${page}:${name}`;
 const hasText = (item: Annotation) => Boolean(item.contents?.trim());
 export const hasComment = (thread: CommentThread) => hasText(thread.root) || thread.replies.some(hasText);
 export const authorOf = (item: Annotation) => item.author || item.createdBy || 'Unknown author';
 
-function formatDate(value: string | null) {
+export function formatCommentDate(value: string | null) {
   const time = value ? Date.parse(value) : NaN;
   return Number.isFinite(time) ? formatPdfTimelineDate(time) : '—';
 }
@@ -109,7 +110,7 @@ function stepAnnotationHistory(history: ReturnType<typeof useHistory>, direction
 
 export function usePdfAnnotations(
   user: string, highlights: readonly SavedPdfHighlight[], edits: readonly SavedPdfCommentEdit[],
-  unrestored: readonly SavedPdfCommentEdit[], post: (message: AnnotationMessage) => Promise<void>,
+  unrestored: readonly SavedPdfCommentEdit[], entries: readonly SavedThreadEntry[], post: (message: AnnotationMessage) => Promise<void>,
 ) {
   const stage = useStage();
   const pages = usePageList();
@@ -117,7 +118,15 @@ export function usePdfAnnotations(
   const annotation = useAnnotation();
   const history = useHistory();
   const status = useAnnotationState(state => state.status);
-  const threads = useCommentThreads();
+  const allThreads = useCommentThreads();
+  const [showResolved, setShowResolved] = useState(false);
+  const threads = useMemo(() => showResolved ? allThreads : allThreads.filter(thread => !isResolved(thread)), [allThreads, showResolved]);
+  const renderers = useMemo(() => {
+    if (showResolved) return [];
+    const hidden = new Set(allThreads.filter(isResolved).map(t => annotationKey(t.root.ref)));
+    return [{ id: 'pdfutl-resolved', for: (item: Annotation) => hidden.has(annotationKey(item.ref)), component: () => null }];
+  }, [showResolved, allThreads]);
+  const savedChildren = useRef(new Map<string, SavedThreadEntry>());
   const profileMarks = useRef(new Set(highlights.map(item => markKey(item.pageObjectNumber, item.name))));
   const [lastEditors, setLastEditors] = useState(() => new Map(edits.map(edit => [pdfCommentKey(edit.ref), edit.editor])));
   const [dates, setDates] = useState(() => {
@@ -129,16 +138,19 @@ export function usePdfAnnotations(
   const dateKey = useCallback((item: Annotation) => item.nm && profileMarks.current.has(markKey(item.page.objectNumber, item.nm))
     ? markKey(item.page.objectNumber, item.nm) : pdfCommentKey(item.ref), []);
   const datesFor = useCallback((item: Annotation): CommentDates => {
+    const child = savedChildren.current.get(annotationKey(item.ref))?.data;
     const saved = dates.get(dateKey(item));
+    if (child && !saved) return { created: child.createdAt, edited: child.modifiedAt === child.createdAt ? null : child.modifiedAt };
     return {
       created: saved?.created ?? item.createdAt,
       edited: saved ? saved.edited : item.modifiedAt !== item.createdAt ? item.modifiedAt : null,
     };
   }, [dates, dateKey]);
-  const [restoring, setRestoring] = useState(highlights.length > 0 || unrestored.length > 0);
+  const [restoring, setRestoring] = useState(highlights.length > 0 || unrestored.length > 0 || entries.length > 0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [card, setCard] = useState<Card>();
+  const draftSelection = useRef<ReturnType<typeof selection.getSnapshot>['pages']>([]);
   const lastColor = useRef<string>(colors[0].value);
   const pending = useRef<Promise<unknown> | undefined>(undefined);
   const undoEntries = useRef<UndoEntry[]>([]);
@@ -168,7 +180,40 @@ export function usePdfAnnotations(
     async function restore() {
       const imported = new Set(annotation.list().map(item => markKey(item.page.objectNumber, item.nm ?? '')));
       const bundle = highlightBundle(highlights.filter(item => !imported.has(markKey(item.pageObjectNumber, item.name))), pages);
-      if (bundle.items.length) await annotation.import(bundle, { attribution: 'restore', history: false, signal });
+      const roots = new Map(bundle.items.map(({ data }) => [markKey(data.page.objectNumber, data.nm!), data]));
+      const items = [...bundle.items];
+      const byName = new Map<string, SavedThreadEntry>();
+      for (const entry of entries) {
+        const root = roots.get(entry.root);
+        if (!root) continue;
+        const ref = { kind: 'baseIndex', page: root.page, baseIndex: items.length } as const;
+        items.push({ data: { ...entry.data, page: root.page, ref, nm: entry.name, reply: { to: root.ref, type: 'reply' } }, resources: {} });
+        byName.set(markKey(root.page.objectNumber, entry.name), entry);
+      }
+      if (items.length) {
+        const result = await annotation.import({ ...bundle, items }, { attribution: 'restore', history: false, signal });
+        for (const item of result.annotations) {
+          const entry = item.nm && byName.get(markKey(item.page.objectNumber, item.nm));
+          if (entry) savedChildren.current.set(annotationKey(item.ref), entry);
+        }
+      }
+      for (const entry of entries) {
+        if (roots.has(entry.root)) continue;
+        const root = annotation.list().find(item => dateKey(item) === entry.root);
+        const page = pages.find(page => page.ref.objectNumber === root?.page.objectNumber);
+        if (!root || !page) continue;
+        // Restore attribution from the saved PDF annotation, then link it to the
+        // live root. A bundle cannot reference an existing, external annotation.
+        const imported = await annotation.import({
+          format: 'embedpdf/annotations', version: 1, resources: {},
+          pages: [{ page: page.ref, size: page.size, position: page.index }],
+          items: [{ data: { ...entry.data, nm: entry.name, reply: null }, resources: {} }],
+        }, { attribution: 'restore', history: false, signal });
+        const child = imported.annotations[0] ?? annotation.list().find(item => item.page.objectNumber === page.ref.objectNumber && item.nm === entry.name);
+        if (!child) throw new Error('Could not restore a saved reply.');
+        await annotation.update(child.ref, { subtype: 'text', reply: { to: root.ref } }, undefined, { signal });
+        savedChildren.current.set(annotationKey(child.ref), entry);
+      }
       for (const edit of unrestored) {
         if (signal.aborted) return;
         if (!annotation.get(edit.ref)) continue;
@@ -184,7 +229,7 @@ export function usePdfAnnotations(
       setRestoring(false);
     });
     return () => controller.abort();
-  }, [annotation, highlights, history, pages, restoring, status, unrestored]);
+  }, [annotation, highlights, history, pages, restoring, status, unrestored, entries, dateKey]);
 
   function fragmentFor(item: Annotation) {
     const page = pages.find(page => page.ref.objectNumber === item.page.objectNumber);
@@ -218,7 +263,7 @@ export function usePdfAnnotations(
 
   async function add(color: string, comment: string): Promise<boolean> {
     if (pending.current || restoring) return false;
-    const selectedPages = selection.getSnapshot().pages.filter(entry => entry.segments.length);
+    const selectedPages = (card && 'anchor' in card ? draftSelection.current : selection.getSnapshot().pages).filter(entry => entry.segments.length);
     if (!selectedPages.length) return false;
     return runChange(async () => {
       setError('');
@@ -266,8 +311,14 @@ export function usePdfAnnotations(
         const key = dateKey(item);
         const now = new Date().toISOString();
         const commentDates = hasText(item) ? { created: datesFor(item).created, edited: now } : { created: now, edited: null };
-        const before = { key, name: lastEditors.get(key), dates: datesFor(item) };
-        if (current?.subtype === 'highlight' && current.nm && profileMarks.current.has(markKey(current.page.objectNumber, current.nm))) {
+        const refKey = annotationKey(item.ref);
+        const child = savedChildren.current.get(refKey);
+        const before = { key, name: lastEditors.get(key), dates: datesFor(item), child, refKey };
+        if (child) {
+          const threadEntry = { ...child, removed, data: { ...child.data, contents: comment, modifiedAt: now, modifiedBy: user } };
+          await saveChange({ activity, threadEntry }, before);
+          savedChildren.current.set(annotationKey(item.ref), threadEntry);
+        } else if (current?.subtype === 'highlight' && current.nm && profileMarks.current.has(markKey(current.page.objectNumber, current.nm))) {
           await saveChange({ activity, highlights: [{ ...saveHighlight(current), commentDates }], updatesHighlight: true }, before);
         } else {
           await saveChange({ activity, commentEdit: { ref: item.ref, contents: comment, commentDates, removed: removed || undefined } }, before);
@@ -280,6 +331,33 @@ export function usePdfAnnotations(
         setError(messageOf(reason));
         return false;
       }
+    });
+  }
+
+  async function changeThread(root: Annotation, action: 'reply' | 'resolve' | 'reopen', text: string) {
+    const fragment = fragmentFor(root);
+    if (!fragment || pending.current || restoring) return false;
+    return runChange(async () => {
+      setError('');
+      try {
+        let child: Annotation | undefined;
+        if (action === 'reply') {
+          if (!text.trim() || !annotation.comments.canReply(root.ref)) return false;
+          child = (await annotation.comments.reply(root.ref, text.trim())).annotation;
+        } else {
+          if (!annotation.comments.canSetStatus(root.ref)) return false;
+          await annotation.comments.setStatus(root.ref, action === 'resolve' ? 'completed' : 'none');
+          const ref = annotation.comments.getThread(root.ref)?.review.mine?.ref;
+          child = ref ? annotation.get(ref) ?? undefined : undefined;
+        }
+        if (child?.subtype !== 'text') throw new Error('Could not read the new PDF annotation.');
+        const entry = { root: dateKey(root), name: child.nm || crypto.randomUUID(), data: child };
+        const kind = action === 'reply' ? 'commentReply' : action === 'resolve' ? 'commentResolved' : 'commentReopened';
+        await saveChange({ activity: { kind, fragment, comment: text.trim() || root.contents || 'Comment' }, threadEntry: entry });
+        savedChildren.current.set(annotationKey(child.ref), entry);
+        if (action === 'resolve') setCard(undefined);
+        return true;
+      } catch (reason) { setError(messageOf(reason)); return false; }
     });
   }
 
@@ -299,7 +377,8 @@ export function usePdfAnnotations(
         }
         undoEntries.current.pop();
         if (entry.previousEditor) {
-          const { key, name, dates } = entry.previousEditor;
+          const { key, name, dates, child, refKey } = entry.previousEditor;
+          if (child && refKey) savedChildren.current.set(refKey, child);
           setDates(current => {
             const previous = new Map(current);
             if (dates) previous.set(key, dates);
@@ -320,7 +399,7 @@ export function usePdfAnnotations(
     });
   }
 
-  const open = useCallback((item: Annotation, reveal = false) => {
+  const open = useCallback((item: Annotation, reveal = false, fromList = false) => {
     const root = annotation.comments.getThread(item.ref)?.root ?? item;
     const bounds = stage.pageRectToViewport(root.page, root.rect);
     const { width, height } = stage.getViewportSize();
@@ -328,33 +407,41 @@ export function usePdfAnnotations(
       stage.reveal(root.page, { rect: root.rect, align: { y: 0.4 }, behavior: 'instant' });
     }
     setError('');
-    setCard({ ref: item.ref });
+    setCard({ ref: item.ref, fromList });
   }, [annotation, stage]);
 
   function openAt(point: { x: number; y: number }) {
     if (busy || selection.hasSelection()) return;
     const target = stage.getPageAt(point);
-    if (!target) return;
+    if (!target) { clearCard(); return; }
     const item = annotation.getAt(target.ref, target.point);
-    if (item?.subtype === 'highlight') open(annotation.comments.getThread(item.ref)?.root ?? item);
+    if (item?.subtype === 'highlight') {
+      const thread = annotation.comments.getThread(item.ref);
+      if (!thread || showResolved || !isResolved(thread)) { open(thread?.root ?? item); return; }
+    }
+    clearCard();
   }
 
   function startComment() {
     const anchor = selection.getAnchor();
     if (!anchor) return false;
     setError('');
-    setCard({ anchor });
+    draftSelection.current = selection.getSnapshot().pages;
+    setCard({ anchor, id: crypto.randomUUID() });
     return true;
   }
 
   return {
-    user, restoring, busy, error, threads, card, open, openAt, startComment, edit, undo, datesFor,
+    user, restoring, busy, error, threads, renderers, card, open, changeThread, setShowResolved,
+    canReply: (item: Annotation) => annotation.comments.canReply(item.ref),
+    canResolve: (item: Annotation) => annotation.comments.canSetStatus(item.ref),
+    openAt, startComment, edit, undo, datesFor,
     hasSelection: () => selection.hasSelection(),
     clearCard, lastColor: lastColor.current,
     add: (comment: string, color = lastColor.current) => add(color, comment),
     canAdd: !restoring && !busy && annotation.canCreate(),
     canEdit: (item: Annotation) => !restoring && annotation.comments.canSetText(item.ref),
-    editor: (item: Annotation) => lastEditors.get(pdfCommentKey(item.ref)) ?? item.modifiedBy,
+    editor: (item: Annotation) => savedChildren.current.get(annotationKey(item.ref))?.data.modifiedBy ?? lastEditors.get(pdfCommentKey(item.ref)) ?? item.modifiedBy,
   };
 }
 
@@ -363,8 +450,8 @@ export type PdfAnnotations = ReturnType<typeof usePdfAnnotations>;
 export function documentCommentRows(threads: PdfAnnotations['threads'], datesFor: PdfAnnotations['datesFor']): PdfCommentRow[] {
   return threads.flatMap(thread => [thread.root, ...thread.replies].filter(hasText).map(item => {
     const dates = datesFor(item);
-    return { key: annotationKey(item.ref), page: thread.pageIndex + 1, author: authorOf(item),
-      text: item.contents!, created: formatDate(dates.created), edited: formatDate(dates.edited) };
+    return { key: annotationKey(item.ref), resolved: isResolved(thread), page: thread.pageIndex + 1, author: authorOf(item),
+      text: item.contents!, created: formatCommentDate(dates.created), edited: formatCommentDate(dates.edited) };
   }));
 }
 
@@ -410,8 +497,8 @@ function CommentCard({ thread, selected, anchor, annotations }: { selected?: Ann
       </div>
       {editor && editor !== author && <span className="muted">Edited by {editor}</span>}
       {item && existing && <div className="muted annotation-dates">
-        <span>created: {formatDate(annotations.datesFor(item).created)}</span>
-        <span>edited: {formatDate(annotations.datesFor(item).edited)}</span>
+        <span>created: {formatCommentDate(annotations.datesFor(item).created)}</span>
+        <span>edited: {formatCommentDate(annotations.datesFor(item).edited)}</span>
       </div>}
       {draft === null ? <>
         {existing && <p className="annotation-comment-text">{item?.contents}</p>}
@@ -469,14 +556,14 @@ export function PageComments({ annotations, close }: { annotations: PdfAnnotatio
   </section>;
 }
 
-export function PdfAnnotationOverlay({ annotations }: { annotations: PdfAnnotations }) {
+export function PdfAnnotationOverlay({ annotations, nativeThreads }: { annotations: PdfAnnotations; nativeThreads: boolean }) {
   const { card } = annotations;
   const selectedKey = card && 'ref' in card ? annotationKey(card.ref) : undefined;
   const thread = selectedKey && annotations.threads.find(view => annotationKey(view.root.ref) === selectedKey ||
     view.replies.some(reply => annotationKey(reply.ref) === selectedKey));
   const selected = thread ? [thread.root, ...thread.replies].find(item => annotationKey(item.ref) === selectedKey) : undefined;
   return <>
-    {!card && annotations.canAdd && <SelectionMenu>
+    {(!card || (nativeThreads && 'ref' in card)) && annotations.canAdd && <SelectionMenu>
       <div className="annotation-chrome annotation-palette" role="toolbar" aria-label="Highlight palette">
         {colors.map(color => <button key={color.name} className="annotation-swatch" aria-label={`Highlight ${color.name.toLowerCase()}`}
           title={color.name} aria-pressed={annotations.lastColor === color.value} onClick={() => void annotations.add('', color.value)}>
@@ -486,7 +573,7 @@ export function PdfAnnotationOverlay({ annotations }: { annotations: PdfAnnotati
           onClick={annotations.startComment}><CommentIcon add /></button>
       </div>
     </SelectionMenu>}
-    {thread ? <CommentCard key={selectedKey} selected={selected} thread={thread} annotations={annotations} /> :
-      card && 'anchor' in card ? <CommentCard anchor={card.anchor} annotations={annotations} /> : null}
+    {thread ? !nativeThreads && <CommentCard key={selectedKey} selected={selected} thread={thread} annotations={annotations} /> :
+      !nativeThreads && card && 'anchor' in card ? <CommentCard anchor={card.anchor} annotations={annotations} /> : null}
   </>;
 }

@@ -22,7 +22,11 @@ import type { PdfSearchMessage, PdfSearchRequest, PdfSearchState } from './pdfSe
 import { createPdfCommentsForm } from './pdfCommentsForm.js';
 import type { PdfCommentsState, PdfCommentsMessage, PdfCommentsRequest } from './pdfCommentsProtocol.js';
 
-type ToolRequest = PdfSearchRequest | PdfCommentsRequest;
+import { createPdfThreadForm, type ThreadUpdate } from './pdfThreadForm.js';
+import type { PdfThreadRequest, PdfThreadMessage } from './pdfCommentsProtocol.js';
+
+type ToolRequest = PdfSearchRequest | PdfCommentsRequest | PdfThreadRequest;
+type ToolMessage = PdfSearchMessage | PdfCommentsMessage | PdfThreadMessage;
 type ToolForm<S, R> = Pick<ReturnType<typeof createPdfSearchForm>, 'focus' | 'header' | 'closeButton' | 'showPath'> & {
 	update(state: S): void;
 	connect(target: DocumentTarget['pdf'], carry: boolean): R;
@@ -31,10 +35,10 @@ interface Tool<R extends ToolRequest, S> {
 	name: string;
 	open: string;
 	ready: string;
-	readState(message: PdfSearchMessage | PdfCommentsMessage): S | undefined;
+	readState(message: ToolMessage): S | undefined;
 	disconnect: R;
 	connection(request: R, previous: R | undefined): R | undefined;
-	form(container: HTMLElement, send: (message: R) => void, close: () => void): ToolForm<S, R>;
+	form(container: HTMLElement, send: (message: R) => void, close: () => void, fit: (height: number) => void): ToolForm<S, R>;
 }
 const searchTool: Tool<PdfSearchRequest, PdfSearchState> = {
 	name: 'search', open: 'pdfutl.openSearch', ready: 'pdfutl.searchReady',
@@ -60,6 +64,16 @@ const commentsTool: Tool<PdfCommentsRequest, PdfCommentsState> = {
 	form(container, send, close) {
 		const form = createPdfCommentsForm(container, send, close);
 		return { ...form, connect(target) { form.setDocument(target); return { type: 'pdfutl.commentsSync', active: true }; } };
+	},
+};
+const threadTool: Tool<PdfThreadRequest, ThreadUpdate> = {
+	name: 'thread', open: 'pdfutl.openThread', ready: 'pdfutl.threadReady',
+	readState: m => m.type === 'pdfutl.threadState' ? m.state : undefined,
+	disconnect: { type: 'pdfutl.threadSync', active: false },
+	connection: (request, previous) => request.type === 'pdfutl.threadSync' ? (request.active ? request : undefined) : previous,
+	form(container, send, close, fit) {
+		const form = createPdfThreadForm(container, send, close, fit);
+		return { ...form, connect(target) { form.setTitle(target); return { type: 'pdfutl.threadSync', active: true }; } };
 	},
 };
 type DocumentTarget = { workbench: number; owner: number; pdf?: { id: number; name: string; path: string } };
@@ -133,11 +147,11 @@ class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
 		this.activeInput = input;
 		this.activePdf = input && { id: ++this.nextPdfId, name: input.getName(), path: input.getTitle(Verbosity.LONG) };
 		if (!input) return;
-		this.listener.value = input.webview.onMessage(({ message }: { message: PdfSearchMessage | PdfCommentsMessage }) => {
+		this.listener.value = input.webview.onMessage(({ message }: { message: ToolMessage }) => {
 			const target = this.localTarget();
 			if (!message) return;
 			if (message.type === this.tool.open) {
-				void this.open(target).catch(onUnexpectedError);
+				void this.open(target, message.type === 'pdfutl.openThread' && message.fromList).catch(onUnexpectedError);
 			} else if (message.type === this.tool.ready) {
 				if (this.connection) void input.webview.postMessage(this.connection);
 			} else if (this.connection) {
@@ -153,6 +167,7 @@ class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
 	private receive(event: ToolEvent<R, S>) {
 		switch (event.type) {
 			case 'activate':
+				if (this.tool.name === 'thread' && this.current && !sameTarget(this.bound, event.target)) { this.current.auxiliary.window.close(); break; }
 				if (this.opening || this.current) this.bind(event.target);
 				break;
 			case 'raise':
@@ -206,10 +221,10 @@ class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
 		if (this.current === current) current.form.focus();
 	}
 
-	private async open(target: DocumentTarget) {
+	private async open(target: DocumentTarget, preserveFocus = false) {
 		if (this.opening || this.current) {
 			this.bind(target);
-			await this.focus();
+			if (!preserveFocus) await this.focus();
 			return;
 		}
 		// Keep one window per tool across all workbenches.
@@ -222,9 +237,11 @@ class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
 			}
 			const closed = new DeferredPromise<void>();
 			this.wanted = target;
+			const previous = preserveFocus ? getActiveWindow() : undefined;
 			this.opening = this.createWindow(closed).finally(() => { this.opening = undefined; });
 			await this.opening;
-			await this.focus().catch(onUnexpectedError);
+			if (previous && !previous.closed) await this.host.focus(previous, { mode: FocusMode.Force });
+			else await this.focus().catch(onUnexpectedError);
 			await closed.p;
 		});
 	}
@@ -232,7 +249,7 @@ class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
 	private async createWindow(closed: DeferredPromise<void>) {
 		const background = this.theme.getColorTheme().getColor(editorBackground);
 		const auxiliary = await this.auxiliaryWindows.open({
-			bounds: this.bounds ?? { width: 480, height: 420 },
+			bounds: this.bounds ?? { width: this.tool.name === 'thread' ? 350 : 480, height: this.tool.name === 'thread' ? 220 : 420 },
 			compact: true,
 			frameless: true,
 			alwaysOnTop: false,
@@ -242,7 +259,8 @@ class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
 		try {
 			const form = this.tool.form(auxiliary.container,
 				request => this.send(this.bound, request),
-				() => auxiliary.window.close());
+				() => auxiliary.window.close(),
+				height => void this.nativeHost.fitPdfThreadHeight(auxiliary.window.vscodeWindowId, height).catch(onUnexpectedError));
 			const hover = trackTitleHover(auxiliary, form, this.nativeHost);
 			auxiliary.onUnload(() => {
 				hover.dispose();
@@ -313,6 +331,7 @@ class PdfDocumentWindows extends Disposable {
 	constructor(@IInstantiationService instantiation: IInstantiationService) {
 		super();
 		this._register(instantiation.createInstance(PdfDocumentWindow<PdfSearchRequest, PdfSearchState>, searchTool));
+		this._register(instantiation.createInstance(PdfDocumentWindow<PdfThreadRequest, ThreadUpdate>, threadTool));
 		this._register(instantiation.createInstance(PdfDocumentWindow<PdfCommentsRequest, PdfCommentsState>, commentsTool));
 	}
 }

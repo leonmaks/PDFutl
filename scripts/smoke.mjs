@@ -4,13 +4,13 @@ import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, stat, utimes, 
 import { userInfo } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { _electron } from 'playwright-core';
-import { appArguments, appEnv, electron, electronVersion, root } from './code-oss.mjs';
+import { appArguments, profileArguments, appEnv, electron, electronVersion, root } from './code-oss.mjs';
 import { makeFixtures } from './fixtures.mjs';
 
 await mkdir(join(root, '.smoke'), { recursive: true });
 const run = await mkdtemp(join(root, '.smoke', 'run-'));
 const commentsOnly = process.argv.includes('--comments');
-const files = await makeFixtures(join(run, 'documents'), { includeNote: commentsOnly });
+const files = await makeFixtures(join(run, 'documents'), { includeNote: commentsOnly || process.argv.includes('--threads') });
 const editorWorkerOnly = process.argv.includes('--editor-worker');
 const workerLink = 'https://example.invalid/pdfutl-worker';
 if (editorWorkerOnly) await appendFile(files[0], `\n% ${workerLink}\n`);
@@ -31,15 +31,17 @@ const navigatorOnly = process.argv.includes('--navigator');
 const portableArg = process.argv.find(arg => arg.startsWith('--portable='));
 if (portableArg && viewerOnly) throw new Error('Choose either --portable or --viewer');
 const executable = portableArg ? resolve(portableArg.slice('--portable='.length)) : electron;
-const profile = portableArg ? join(dirname(executable), 'data', 'user-data') : join(run, 'profile');
+const isolatedPortable = portableArg && process.argv.includes('--isolated-profile');
+const profile = portableArg && !isolatedPortable ? join(dirname(executable), 'data', 'user-data') : join(run, 'profile');
 const launchEnv = portableArg ? { ...process.env } : appEnv;
 if (portableArg) {
   for (const key of ['ELECTRON_RUN_AS_NODE', 'VSCODE_DEV', 'VSCODE_PORTABLE']) delete launchEnv[key];
 }
-const workbenchArgs = (docs = []) => portableArg ? docs : appArguments(profile, docs);
+const workbenchArgs = (docs = []) => isolatedPortable ? [...profileArguments(profile), '--skip-welcome', '--skip-release-notes', ...docs] : portableArg ? docs : appArguments(profile, docs);
 const args = viewerOnly
   ? [join(root, 'scripts', 'viewer-test-host.cjs'), files[0], copyPath, profile]
   : workbenchArgs(editorWorkerOnly ? [files[0]] : files);
+if (process.argv.includes('--scaled-display')) args.unshift('--force-device-scale-factor=1.5');
 let app = await launch(args);
 let workbench;
 
@@ -50,8 +52,8 @@ try {
   workbench.setDefaultTimeout(25_000);
   workbench.on('pageerror', error => console.error('Renderer:', error.message));
   // The second command-line file can still take focus after the first tab appears.
-  if (!viewerOnly && !editorWorkerOnly) {
-    for (const file of files) {
+  if (!viewerOnly) {
+    for (const file of editorWorkerOnly ? [files[0]] : files) {
       await workbench.getByRole('tab').filter({ hasText: basename(file) }).first().waitFor({ timeout: 60_000 });
     }
   }
@@ -59,6 +61,8 @@ try {
   else if (menusOnly) {
     await workbench.locator('.tab').filter({ hasText: basename(files[0]) }).first().click();
     await verifyPdfMenus(workbench, await pdfFrame(workbench, basename(files[0])));
+  } else if (process.argv.includes('--threads')) {
+    await verifyThreadDialog(workbench);
   } else if (commentsOnly) {
     await verifyDocumentComments(workbench);
   } else if (searchOnly) {
@@ -158,7 +162,7 @@ async function verifyWithoutWorkbench(page) {
   await page.reload();
   await openPageComments(page.mainFrame());
   await sidebar.getByRole('button').filter({ hasText: revised }).click();
-  await card.getByText(currentUser, { exact: true }).waitFor();
+  await card.getByText(currentUser, { exact: true }).first().waitFor();
   await card.getByText('Edited by Historical reviewer', { exact: true }).waitFor();
   console.log('An edit attributed to another user keeps its editor in a newly exported PDF');
 }
@@ -245,13 +249,15 @@ async function verifyPdfMenus(workbench, frame) {
   await selectReviewText(frame, frame.locator('[data-pdf-page="1"]'), 44);
   await frame.getByRole('toolbar', { name: 'Highlight palette' }).waitFor();
   await choose('Annotations', 'Add Comment');
-  await frame.getByRole('textbox', { name: 'Comment text' }).waitFor();
-  await frame.getByRole('button', { name: 'Close comment card' }).click();
+  await (await commentCard(frame)).getByRole('textbox', { name: 'Comment text' }).waitFor();
+  await (await commentCard(frame)).getByRole('button', { name: 'Close comment card' }).click();
   await selectReviewText(frame, frame.locator('[data-pdf-page="1"]'), 44);
   await frame.getByRole('toolbar', { name: 'Highlight palette' }).waitFor();
   await choose('Annotations', 'Highlight Selection');
   await poll(async () => !(await frame.getByRole('toolbar', { name: 'Highlight palette' }).isVisible()),
     'Marking from the menu consumes the PDF selection');
+  await frame.getByRole('button', { name: 'Save PDF copy…' }).waitFor();
+  await workbench.bringToFront();
   await choose('View', 'PDF Timeline');
   const timeline = await openTimeline(workbench);
   const recorded = label => timeline.getByRole('treeitem').filter({ has: workbench.getByText(label, { exact: true }) });
@@ -476,7 +482,6 @@ async function verifyAnnotationUndo(workbench) {
     await verifyPdfOrder(workbench, [files[1], file, files[0]]);
     console.log('New PDFs open first in their group and Open Editors, and manual moves update both');
     const page = frame.locator('[data-pdf-page="1"]');
-    const card = frame.getByRole('region', { name: 'Comment card' });
     await selectReviewText(frame, page, 44);
     await frame.getByRole('button', { name: 'Highlight blue' }).click();
     const timeline = await openTimeline(workbench);
@@ -485,18 +490,20 @@ async function verifyAnnotationUndo(workbench) {
     const box = await page.boundingBox();
     const textPoint = { x: box.x + 60 * box.width / 440, y: box.y + 44 * box.width / 440 };
     await workbench.mouse.click(textPoint.x, textPoint.y);
+    let card = await commentCard(frame);
     await card.getByRole('button', { name: 'Add comment' }).waitFor();
     await frame.locator('.preview').focus();
     await workbench.keyboard.press('Control+z');
     await revealTimelineItem(timeline, event('Undo · Highlight added'));
     await workbench.mouse.click(textPoint.x, textPoint.y);
-    assert.equal(await card.isVisible(), false, 'Ctrl+Z removes the highlight from the PDF');
+    assert.ok(card.page().isClosed() || !(await card.isVisible()), 'Ctrl+Z removes the highlight from the PDF');
 
     await addReviewComment(frame, page, 96, original);
+    card = await commentCard(frame);
     await card.getByRole('button', { name: 'Edit comment' }).click();
     const field = card.getByRole('textbox', { name: 'Comment text' });
     await field.press('End');
-    await workbench.keyboard.insertText(' draft');
+    await card.page().keyboard.insertText(' draft');
     await field.press('Control+z');
     assert.equal(await field.inputValue(), original, 'Ctrl+Z in a draft undoes text input');
     await field.fill(revised);
@@ -546,13 +553,14 @@ async function addProfileAnnotations(workbench, frame) {
   const palette = frame.getByRole('toolbar', { name: 'Highlight palette' });
   for (const color of ['yellow', 'blue', 'pink', 'purple']) await palette.getByRole('button', { name: `Highlight ${color}` }).waitFor();
   await palette.getByRole('button', { name: 'Comment on selection' }).click();
-  const card = frame.getByRole('region', { name: 'Comment card' });
-  await card.getByText(currentUser, { exact: true }).waitFor();
+  let card = await commentCard(frame);
+  await card.getByText(currentUser, { exact: true }).first().waitFor();
   await card.getByRole('textbox', { name: 'Comment text' }).fill(originalProfileComment);
   await card.getByRole('button', { name: 'Add comment' }).click();
   await card.getByText(originalProfileComment, { exact: true }).waitFor();
   await card.getByRole('button', { name: 'Close comment card' }).click();
   await frame.getByRole('button', { name: /^Open comment ·/ }).click();
+  card = await commentCard(frame);
   await card.getByRole('button', { name: 'Edit comment' }).click();
   await card.getByRole('textbox', { name: 'Comment text' }).fill(profileComment);
   await card.getByRole('button', { name: 'Save comment' }).click();
@@ -572,8 +580,10 @@ async function addProfileAnnotations(workbench, frame) {
     markerBox.x > pageBox.x && markerBox.x < pageBox.x + pageBox.width,
     'The page contains the compact comment badge');
   await frame.page().mouse.click(pageBox.x + 58 * pageBox.width / 440, pageBox.y + 96 * pageBox.width / 440);
-  await card.getByRole('button', { name: 'Add comment' }).waitFor();
+  card = await commentCard(frame);
+  await card.getByRole('button', { name: 'Add comment' }).click();
   await card.getByRole('button', { name: 'Cancel' }).click();
+  await card.getByRole('button', { name: 'Close comment card' }).click();
   assert.equal(await marker.count(), 1);
   console.log('Contextual palette and card create and edit attributed annotations without exporting the PDF');
 }
@@ -586,9 +596,9 @@ async function verifyProfileAnnotations(workbench, group) {
   assert.equal(await notes.getByRole('button').count(), 1);
   await notes.getByText(currentUser, { exact: true }).waitFor();
   await notes.getByRole('button').filter({ hasText: profileComment }).click();
-  const card = frame.getByRole('region', { name: 'Comment card' });
+  let card = await commentCard(frame);
   await card.getByText(profileComment, { exact: true }).waitFor();
-  await card.getByText(currentUser, { exact: true }).waitFor();
+  await card.getByText(currentUser, { exact: true }).first().waitFor();
   const timeline = await openTimeline(workbench);
   for (const label of [/Comment added/, /Comment edited/, /Highlight added/]) {
     await revealTimelineItem(timeline, timeline.getByRole('treeitem', { name: label }).filter({ hasText: currentUser }));
@@ -782,7 +792,7 @@ async function verifyNativeCommentUndo(workbench, frame, timeline) {
   const edited = 'Temporary edit of a native PDF comment';
   const panel = await openPageComments(frame);
   await panel.getByRole('button').filter({ hasText: revisedComment }).click();
-  const card = frame.getByRole('region', { name: 'Comment card' });
+  let card = await commentCard(frame);
   await card.getByRole('button', { name: 'Edit comment' }).click();
   await card.getByRole('textbox', { name: 'Comment text' }).fill(edited);
   await card.getByRole('button', { name: 'Save comment' }).click();
@@ -1909,6 +1919,19 @@ async function verifyOwnedWindow(owner, tool) {
   await poll(() => tool.evaluate(native => native.isVisible() && !native.isMinimized()), 'Restoring the editor restores its tool');
 }
 
+async function commentCard(frame) {
+  if (viewerOnly) return frame.getByRole('region', { name: 'Comment card' });
+  let card;
+  await poll(async () => {
+    for (const window of app.windows()) {
+      if (window === frame.page() || window.isClosed()) continue;
+      const candidate = window.getByRole('region', { name: 'Comment card' });
+      if (await candidate.count().catch(() => 0)) { card = candidate; return true; }
+    }
+  }, 'The comment window opened');
+  return card;
+}
+
 async function verifyAttachedComment(frame) {
   const polygon = frame.locator('.active-comment-fragment polygon').last();
   await polygon.waitFor({ state: 'attached' });
@@ -1924,6 +1947,142 @@ async function verifyAttachedComment(frame) {
       return Math.hypot(end.x - point.x, end.y - point.y) < 1;
     });
   }), 'The icon tip touches the trailing edge of the final highlighted line');
+}
+
+async function verifyThreadDialog(workbench) {
+  const name = basename(files[0]);
+  const tab = workbench.locator('.tab').filter({ hasText: name }).first();
+  await tab.click();
+  let frame = await pdfFrame(workbench, name);
+  await addReviewComment(frame, frame.locator('[data-pdf-page="1"]'), 44, 'Thread root');
+  let card = await commentCard(frame);
+  const tool = await app.browserWindow(card.page());
+  await verifyOwnedWindow(await app.browserWindow(workbench), tool);
+  assert.equal(await card.locator('header').evaluate(el => getComputedStyle(el).webkitAppRegion), 'drag');
+  const input = card.getByRole('textbox', { name: 'Reply text' });
+  assert.equal(await input.locator('xpath=preceding-sibling::label').innerText(), currentUser);
+  const readingBounds = await tool.evaluate(win => {
+    win.setBounds({ width: 437, height: 313 });
+    return win.getBounds();
+  });
+  for (let i = 0; i < 12; i++) {
+    await workbench.mouse.move(8 + i, 16);
+    await card.page().mouse.move(20 + i, i % 2 ? 10 : 55);
+    await card.page().evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(await tool.evaluate(win => win.getBounds()), readingBounds, 'Pointer movement leaves the reading window in place and at its chosen size');
+  }
+  await input.focus();
+  await input.press('a');
+  assert.deepEqual(await tool.evaluate(win => win.getBounds()), readingBounds, 'Focus and a single-line edit leave the window size unchanged');
+  const oneLine = (await input.boundingBox()).height;
+  const longReply = Array.from({ length: 68 }, (_, i) => 'Detail ' + (i + 1)).join('\n');
+  await input.fill(longReply);
+  await poll(async () => (await input.boundingBox()).height > oneLine * 4, 'Reply composer grows');
+  await poll(() => card.page().evaluate(() => {
+    const body = document.querySelector('.pdf-thread-body');
+    return body.scrollHeight > body.clientHeight;
+  }), 'Long conversation scrolls inside the window');
+  const maxHeight = await app.evaluate(({ screen }, bounds) => Math.floor(screen.getDisplayMatching(bounds).workArea.height * 2 / 3), readingBounds);
+  await poll(async () => (await tool.evaluate(win => win.getBounds().height)) > readingBounds.height, 'Adding lines grows the window vertically');
+  const afterEdit = await tool.evaluate(win => win.getBounds());
+  assert.equal(afterEdit.width, readingBounds.width, 'Autosizing a long reply only changes height');
+  assert.ok(afterEdit.height <= maxHeight + 1, 'Height is limited to two thirds of the native work area');
+  await input.press('Control+Enter');
+  await card.getByText('Detail 68', { exact: false }).first().waitFor();
+  await poll(async () => await input.inputValue() === '', 'Saved reply clears the composer');
+  await input.fill('Second reply');
+  await card.getByRole('button', { name: 'Reply', exact: true }).click();
+  await card.getByText('Second reply', { exact: true }).waitFor();
+  await input.fill('Unsent reply');
+  const firstMessage = card.locator('.pdf-thread-message').first();
+  const threadBody = card.locator('.pdf-thread-body');
+  await threadBody.evaluate(body => { body.scrollTop = 0; });
+  const top = await threadBody.evaluate(body => body.scrollTop);
+  const firstEditor = firstMessage.getByRole('textbox', { name: 'Comment text' });
+  await firstMessage.getByRole('button', { name: 'Edit comment' }).click();
+  assert.equal(await firstEditor.inputValue(), 'Thread root');
+  assert.ok(await firstEditor.evaluate(field => field === field.ownerDocument.activeElement));
+  assert.equal(await firstMessage.locator('.pdf-thread-text').count(), 0);
+  assert.equal(await threadBody.evaluate(body => body.scrollTop), top, 'Editing the first message keeps the top of a long thread visible');
+  await firstEditor.fill('Revised thread root');
+  await firstEditor.press('Control+Enter');
+  await firstMessage.getByText('Revised thread root', { exact: true }).waitFor();
+  assert.equal(await firstEditor.count(), 0);
+  assert.equal(await threadBody.evaluate(body => body.scrollTop), top, 'Saving restores the text at the same position');
+  assert.equal(await input.inputValue(), 'Unsent reply');
+  const lastMessage = card.locator('.pdf-thread-message').last();
+  const lastEditor = lastMessage.getByRole('textbox', { name: 'Comment text' });
+  await lastMessage.getByRole('button', { name: 'Edit comment' }).click();
+  await lastEditor.fill('Discard this edit');
+  await lastMessage.getByRole('button', { name: 'Cancel editing' }).click();
+  await lastMessage.getByText('Second reply', { exact: true }).waitFor();
+  await lastMessage.getByRole('button', { name: 'Edit comment' }).click();
+  await lastEditor.fill('Revised second reply');
+  await lastMessage.getByRole('button', { name: 'Save comment' }).click();
+  await lastMessage.getByText('Revised second reply', { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), 'Unsent reply');
+  console.log('Root and reply edit in place; save and cancel preserve the thread position and unsent reply.');
+  await card.getByRole('button', { name: 'Resolve' }).click();
+  await poll(() => card.page().isClosed(), 'Resolve closes the dialog');
+  await frame.locator('.annotation-marker').waitFor({ state: 'hidden' });
+  await frame.locator('.preview').press('Control+Alt+Shift+m');
+  await frame.locator('.annotation-marker[data-resolved=true]').click();
+  card = await commentCard(frame);
+  await card.getByRole('button', { name: 'Reopen' }).click();
+  await card.getByRole('button', { name: 'Resolve' }).waitFor();
+  await card.getByRole('button', { name: 'Resolve' }).click();
+  await poll(() => card.page().isClosed(), 'Resolved again');
+  await tab.hover();
+  await tab.locator('.tab-actions .action-label').click();
+  await tab.waitFor({ state: 'hidden' });
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+  }, files[0]);
+  await workbench.keyboard.press('Control+o');
+  await tab.waitFor();
+  frame = await pdfFrame(workbench, name);
+  await waitForImage(frame.locator('[data-pdf-page="1"]'));
+  await frame.locator('.preview').press('Control+Alt+Shift+m');
+  await frame.locator('.annotation-marker[data-resolved=true]').click();
+  card = await commentCard(frame);
+  await card.getByRole('button', { name: 'Reopen' }).waitFor();
+  assert.deepEqual(await card.locator('.pdf-thread-text').allTextContents(), ['Revised thread root', longReply, 'Revised second reply']);
+  assert.deepEqual(await readFile(files[0]), originalBytes[0]);
+  await card.page().keyboard.down('Escape').catch(error => { if (!card.page().isClosed()) throw error; });
+  await poll(() => card.page().isClosed(), 'Escape closes the thread');
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+  }, copyPath);
+  await chooseMenubarAction(workbench, 'File', 'Save PDF Copy with Annotations…');
+  await expectSavedPdf(frame);
+  await workbench.keyboard.press('Control+o');
+  await workbench.getByRole('tab').filter({ hasText: basename(copyPath) }).first().waitFor();
+  const copy = await pdfFrame(workbench, basename(copyPath));
+  await waitForImage(copy.locator('[data-pdf-page="1"]'));
+  await copy.locator('.preview').press('Control+Alt+Shift+m');
+  await copy.locator('.annotation-marker[data-resolved=true]').click();
+  card = await commentCard(copy);
+  await card.getByRole('button', { name: 'Reopen' }).waitFor();
+  assert.deepEqual(await card.locator('.pdf-thread-text').allTextContents(), ['Revised thread root', longReply, 'Revised second reply']);
+  await workbench.getByRole('tab').filter({ hasText: basename(files[1]) }).first().click();
+  const native = await pdfFrame(workbench, basename(files[1]));
+  await waitForImage(native.locator('[data-pdf-page="1"]'));
+  const marker = native.getByRole('button', { name: /Open comment.*Original sticky note/ });
+  await marker.click();
+  card = await commentCard(native);
+  const reply = card.getByRole('textbox', { name: 'Reply text' });
+  await reply.fill('Native reply');
+  await reply.press('Control+Enter');
+  await card.getByText('Native reply', { exact: true }).waitFor();
+  await card.getByRole('button', { name: 'Resolve' }).click();
+  await poll(() => card.page().isClosed(), 'Resolved the native note');
+  await native.locator('.preview').press('Control+z');
+  await marker.click();
+  card = await commentCard(native);
+  await card.getByRole('button', { name: 'Resolve' }).waitFor();
+  await card.getByText('Native reply', { exact: true }).waitFor();
+  console.log('Owned dialog, growing composer, overflow, replies, resolve, reopen, profile restore, PDF export and native-note undo passed.');
 }
 
 async function verifyDocumentComments(workbench) {
@@ -1943,22 +2102,27 @@ async function verifyDocumentComments(workbench) {
   await verifyOwnedWindow(owner, tool);
   assert.deepEqual(await tool.evaluate(native => [native.isAlwaysOnTop(), native.isResizable(), native.isModal()]), [false, true, false]);
   await tool.evaluate(native => native.setBounds({ x: 10, y: 80, width: 340, height: 300 }));
-  const card = frame.getByRole('region', { name: 'Comment card' });
   await owner.evaluate(native => native.focus());
   await addReviewComment(frame, frame.locator('[data-pdf-page="1"]'), 44, 'First page note');
   await list.getByRole('button', { name: /First page note/ }).waitFor();
+  let card = await commentCard(frame);
+  await tab(files[0]).click();
+  await owner.evaluate(native => native.focus());
+  await poll(() => owner.evaluate(native => native.isFocused()), 'Main window receives keyboard focus');
   await preview.press('F11');
   await frame.locator('.preview[data-fullscreen="true"]').waitFor();
   await preview.press('Escape');
-  await card.waitFor({ state: 'hidden' });
+  await poll(() => card.page().isClosed(), 'The comment window closed');
   assert.equal(await preview.getAttribute('data-fullscreen'), 'true');
   await preview.press('Escape');
   await frame.locator('.preview[data-fullscreen="false"]').waitFor();
   await preview.press('Control+End');
   await frame.locator('[data-pdf-page="2"]').scrollIntoViewIfNeeded();
   await addReviewComment(frame, frame.locator('[data-pdf-page="2"]'), 44, 'Second page note');
+  card = await commentCard(frame);
   await list.getByRole('button', { name: /Second page note.*Page 2/ }).waitFor();
   await list.getByRole('button', { name: /First page note/ }).click();
+  card = await commentCard(frame);
   await card.getByText('First page note', { exact: true }).waitFor();
   await frame.locator('.preview[data-current-page="1"]').waitFor();
   const first = list.getByRole('button', { name: /First page note/ });
@@ -2004,20 +2168,23 @@ async function verifyDocumentComments(workbench) {
   }), 'Clicking the last comment keeps it visible');
   await tool.evaluate((native, initial) => native.setBounds(initial), bounds);
   await popup.keyboard.press('Escape');
-  await card.waitFor({ state: 'hidden' });
+  await poll(() => card.page().isClosed(), 'The comment window closed');
   assert.equal(await currentMarker.count(), 0);
   assert.equal(await frame.locator('.active-comment-fragment').count(), 0);
   await list.getByRole('button', { name: /First page note/ }).click();
+  card = await commentCard(frame);
   await card.getByRole('button', { name: 'Edit comment' }).click();
-  await card.getByRole('textbox').fill('Unsaved draft');
-  await card.getByRole('textbox').press('Escape');
-  await card.waitFor({ state: 'hidden' });
+  await card.getByRole('textbox', { name: 'Comment text' }).fill('Unsaved draft');
+  await card.getByRole('textbox', { name: 'Comment text' }).focus();
+  await card.page().keyboard.down('Escape').catch(error => { if (!card.page().isClosed()) throw error; });
+  await poll(() => card.page().isClosed(), 'The comment window closed');
   await list.getByRole('button', { name: /First page note/ }).click();
+  card = await commentCard(frame);
   await card.getByText('First page note', { exact: true }).waitFor();
   const created = await card.getByText(/^created:/).textContent();
   assert.match(created, /\d{2}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}/);
   await card.getByRole('button', { name: 'Edit comment' }).click();
-  await card.getByRole('textbox').fill('Revised note');
+  await card.getByRole('textbox', { name: 'Comment text' }).fill('Revised note');
   await card.getByRole('button', { name: 'Save comment' }).click();
   const row = list.getByRole('button', { name: /Revised note/ });
   await row.waitFor();
@@ -2035,7 +2202,7 @@ async function verifyDocumentComments(workbench) {
   const native = list.getByRole('button', { name: /Original sticky note.*Reviewer/ });
   await native.click();
   const other = await pdfFrame(workbench, basename(files[1]));
-  const nativeCard = other.getByRole('region', { name: 'Comment card' });
+  let nativeCard = await commentCard(other);
   assert.match(await nativeCard.getByText(/^created:/).textContent(), /26\.01\.09/);
   assert.match(await nativeCard.getByText(/^edited:/).textContent(), /26\.01\.15/);
   await nativeCard.getByRole('button', { name: 'Delete comment' }).click();
@@ -2043,6 +2210,7 @@ async function verifyDocumentComments(workbench) {
   await other.locator('.preview').press('Control+z');
   await native.waitFor();
   await native.click();
+  nativeCard = await commentCard(other);
   await nativeCard.getByRole('button', { name: 'Delete comment' }).click();
   await popup.getByText('No comments in this document.').waitFor();
   assert.equal(await popup.title(), 'Comments in ' + basename(files[1]));
@@ -2333,7 +2501,7 @@ async function verifyPdf(frame) {
   }
   if (!viewerOnly) await jumpToPage(frame, 1);
   await addReviewComment(frame, pageImage, 44, 'Verified review comment');
-  await frame.getByRole('button', { name: 'Close comment card' }).click();
+  await (await commentCard(frame)).getByRole('button', { name: 'Close comment card' }).click();
   console.log('Selected text with the mouse and added a PDF highlight comment');
   if (viewerOnly) return;
 
@@ -2383,7 +2551,7 @@ async function verifyUncoveredMatch(frame, { allowClipping = false } = {}) {
 async function addReviewComment(frame, pageImage, y, text) {
   await selectReviewText(frame, pageImage, y);
   await frame.getByRole('button', { name: 'Comment on selection' }).click();
-  const card = frame.getByRole('region', { name: 'Comment card' });
+  let card = await commentCard(frame);
   await card.getByRole('textbox', { name: 'Comment text' }).fill(text);
   await card.getByRole('button', { name: 'Add comment' }).click();
   await card.getByText(text, { exact: true }).waitFor();

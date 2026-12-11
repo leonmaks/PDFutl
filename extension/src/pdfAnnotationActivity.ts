@@ -1,4 +1,4 @@
-import type { AnnotationRef } from '@embedpdf/react/annotation';
+import type { Annotation, AnnotationRef } from '@embedpdf/react/annotation';
 
 export interface PdfFragment {
   readonly pageIndex: number;
@@ -7,7 +7,7 @@ export interface PdfFragment {
 }
 
 export type PdfAnnotationActivity = { readonly fragment: PdfFragment } & (
-  | { readonly kind: 'comment' | 'commentEdited' | 'commentDeleted'; readonly comment: string }
+  | { readonly kind: 'comment' | 'commentEdited' | 'commentDeleted' | 'commentReply' | 'commentResolved' | 'commentReopened'; readonly comment: string }
   | { readonly kind: 'highlight' }
 );
 
@@ -44,6 +44,23 @@ export interface SavedPdfHighlight {
   readonly attribution?: PdfAttribution;
 }
 
+// Store the PDF text annotation with its original attribution. Object numbers can change
+// when profile highlights are imported again, so the parent uses a stable profile key.
+export interface SavedThreadEntry {
+  readonly root: string;
+  readonly name: string;
+  readonly data: Extract<Annotation, { subtype: 'text' }>;
+  readonly removed?: boolean;
+}
+
+export function isSavedThreadEntry(value: unknown): value is SavedThreadEntry {
+  if (!value || typeof value !== 'object') return false;
+  const { root, name, data } = value as Partial<SavedThreadEntry>;
+  return typeof root === 'string' && !!root && typeof name === 'string' && !!name &&
+    data?.subtype === 'text' && !!data.reply && Number.isSafeInteger(data.page?.objectNumber) &&
+    !!data.rect && [data.rect.x, data.rect.y, data.rect.width, data.rect.height].every(Number.isFinite);
+}
+
 export interface SavedPdfCommentEdit {
   readonly removed?: true;
   readonly commentDates?: CommentDates;
@@ -72,7 +89,8 @@ export function isPdfAnnotationActivity(value: unknown): value is PdfAnnotationA
   if (!value || typeof value !== 'object') return false;
   const activity = value as Partial<PdfAnnotationActivity>;
   return isPdfFragment(activity.fragment) && (activity.kind === 'highlight' ||
-    ((activity.kind === 'comment' || activity.kind === 'commentEdited' || activity.kind === 'commentDeleted') &&
+    ((activity.kind === 'comment' || activity.kind === 'commentEdited' || activity.kind === 'commentDeleted' ||
+      activity.kind === 'commentReply' || activity.kind === 'commentResolved' || activity.kind === 'commentReopened') &&
       typeof activity.comment === 'string' && activity.comment.trim().length > 0));
 }
 

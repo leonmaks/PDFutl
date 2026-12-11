@@ -5,6 +5,7 @@ export interface PdfCommentRow {
   text: string;
   created: string;
   edited: string;
+  resolved?: boolean;
 }
 
 export interface PdfCommentsState {
@@ -12,6 +13,25 @@ export interface PdfCommentsState {
   cardOpen: boolean;
   activeKey?: string;
 }
+
+export interface PdfThreadState {
+  key: string;
+  selected: string;
+  user: string;
+  rows: (PdfCommentRow & { editable: boolean; editor?: string | null })[];
+  resolved: boolean;
+  canReply: boolean;
+  canResolve: boolean;
+  busy: boolean;
+  error: string;
+}
+export type PdfThreadRequest =
+  | { type: 'pdfutl.threadSync'; active: boolean }
+  | { type: 'pdfutl.threadAction'; root: string; key: string; action: 'edit' | 'reply' | 'resolve' | 'reopen'; text: string; requestId: string };
+export type PdfThreadMessage =
+  | { type: 'pdfutl.openThread'; fromList: boolean }
+  | { type: 'pdfutl.threadReady' }
+  | { type: 'pdfutl.threadState'; state: { thread?: PdfThreadState; saved?: string } };
 
 export type PdfCommentsRequest =
   | { type: 'pdfutl.commentsSync'; active: boolean }

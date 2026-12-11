@@ -112,6 +112,7 @@ mark { color: inherit; background: var(--epdf-search-highlight); }
   border-radius: 50%;
 }
 .comment-markers { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+.annotation-marker[data-resolved=true] { --pdf-comment-blue: #377a56; }
 .marker-slot { position: absolute; width: 18px; height: 16px; }
 .annotation-marker {
   position: relative; display: grid; place-items: center; width: 18px; height: 16px; min-height: 0;

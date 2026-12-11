@@ -3,7 +3,7 @@ import { createCapabilityToken, definePlugin, type PageRef } from '@embedpdf/cor
 import { StageToken } from '@embedpdf/plugin-stage/contract/host';
 import { useCapability, usePage } from '@embedpdf/react/runtime';
 import { annotationKey } from '@embedpdf/react/annotation';
-import { authorOf, CommentIcon, hasComment, type CommentThread, type PdfAnnotations } from './pdfAnnotations';
+import { authorOf, CommentIcon, hasComment, isResolved, type CommentThread, type PdfAnnotations } from './pdfAnnotations';
 
 type Box = { x: number; y: number; width: number; height: number };
 const textBoxes = createCapabilityToken<{ read(page: PageRef): Promise<readonly Box[]> }>('pdfutl.commentTextBoxes');
@@ -146,9 +146,9 @@ export function PageCommentMarkers({ threads, annotations }: { threads: CommentT
       const first = marker.threads[0], key = annotationKey(first.root.ref), item = messageOfThread(first);
       const count = marker.threads.length;
       const current = Boolean(active && marker.threads.includes(active));
-      const label = count > 1 ? count + ' comments' : 'Open comment · ' + authorOf(item) + ' · ' + (item.contents ?? '').slice(0, 100);
+      const label = count > 1 ? count + ' comments' : (isResolved(first) ? 'Resolved comment · ' : 'Open comment · ') + authorOf(item) + ' · ' + (item.contents ?? '').slice(0, 100);
       return <div className="marker-slot" data-current={current || undefined} style={{ left: marker.box.x, top: marker.box.y }} key={key}>
-        <button className="annotation-marker" data-key={key} data-roomy={marker.roomy} aria-current={current || undefined}
+        <button className="annotation-marker" data-resolved={marker.threads.every(isResolved) || undefined} data-key={key} data-roomy={marker.roomy} aria-current={current || undefined}
           onFocus={e => revealFocusedMarker(e.currentTarget)}
           aria-expanded={count > 1 ? group?.key === key : undefined} aria-label={label} title={count > 1 ? label : authorOf(item) + '\n' + item.contents}
           onClick={e => count === 1 ? open(first, key, e.detail === 0) : toggleGroup(key, e.currentTarget)}>
@@ -159,7 +159,7 @@ export function PageCommentMarkers({ threads, annotations }: { threads: CommentT
           onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setGroup(undefined);
             root.current?.querySelector<HTMLButtonElement>('[data-key="' + CSS.escape(key) + '"]')?.focus(); } }}>
           {marker.threads.map(t => { const m = messageOfThread(t); return <button key={annotationKey(t.root.ref)} aria-current={t === active || undefined} onClick={e => open(t, key, e.detail === 0)}>
-            <strong>{authorOf(m)}</strong> {m.contents}</button>; })}
+            <strong>{isResolved(t) ? 'Resolved · ' : ''}{authorOf(m)}</strong> {m.contents}</button>; })}
         </div>}
       </div>;
     })}

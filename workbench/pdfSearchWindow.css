@@ -93,6 +93,20 @@
 }
 .pdf-find-form > input::placeholder { color: var(--vscode-input-placeholderForeground); }
 
+.pdf-thread-body { padding: 8px; overflow-y: auto; }
+.pdf-thread-content { flex: none; min-width: 0; }
+.pdf-thread-heading, .pdf-thread-actions { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.pdf-thread-actions { justify-content: flex-end; }
+.pdf-thread-message { border-bottom: 1px solid var(--vscode-editorWidget-border); padding: 3px 0; }
+.pdf-thread-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 3px 0; user-select: text; }
+.pdf-thread-user { display: block; font-weight: 600; margin: 5px 0 2px; }
+.pdf-thread-input { display: block; width: 100%; box-sizing: border-box; resize: none; field-sizing: content; min-height: 1.6em;
+  padding: 3px 5px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); font: inherit;
+  border: 1px solid var(--vscode-input-border, transparent); }
+.pdf-thread-input:focus { outline: 1px solid var(--vscode-focusBorder); }
+.pdf-search-window :is(.pdf-thread-submit, .pdf-thread-resolve) { background: var(--vscode-button-secondaryBackground); }
+.pdf-comment-resolved .pdf-comment-summary { color: var(--vscode-testing-iconPassed, #75b798); }
+.pdf-thread-error { color: var(--vscode-errorForeground); }
 .pdf-find-actions {
 	display: flex;
 	align-items: center;

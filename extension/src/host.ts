@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { userInfo } from 'node:os';
 import { basename } from 'node:path';
 import * as vscode from 'vscode';
-import { isPdfAnnotationActivity, isPdfAnnotationId, isPdfAnnotationUndo, isPdfFragment, isPdfReadingPosition, isSavedPdfCommentEdit, isSavedPdfHighlight, openAnnotationActivityCommand, type PdfFragment } from './pdfAnnotationActivity';
+import { isPdfAnnotationActivity, isPdfAnnotationId, isPdfAnnotationUndo, isPdfFragment, isPdfReadingPosition, isSavedThreadEntry, isSavedPdfCommentEdit, isSavedPdfHighlight, openAnnotationActivityCommand, type PdfFragment } from './pdfAnnotationActivity';
 import { PdfHistory, samePdfFile } from './pdfHistory';
 import { registerPinnedFolders } from './pinnedFolders';
 import type { HostMessage, PdfViewCommand, ViewerMessage } from './protocol';
@@ -185,14 +185,14 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
             documentView.loaded = false;
             const bytes = await vscode.workspace.fs.readFile(document.uri);
             revision = createHash('sha256').update(bytes).digest('hex');
-            let annotations: Awaited<ReturnType<PdfHistory['readAnnotations']>> = { highlights: [], commentEdits: [] };
+            let annotations: Awaited<ReturnType<PdfHistory['readAnnotations']>> = { highlights: [], commentEdits: [], threadEntries: [] };
             try {
               annotations = await this.history.readAnnotations(document.uri, revision);
             } catch (error) {
               console.error('PDF annotation restore:', error);
               void vscode.window.showWarningMessage('Could not read annotations saved in the PDFutl profile.');
             }
-            await post({ type: 'open', name, bytes: Uint8Array.from(bytes).buffer,
+            await post({ type: 'open', nativeThreads: true, name, bytes: Uint8Array.from(bytes).buffer,
               user: this.history.user, ...annotations });
             break;
           }
@@ -234,9 +234,10 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
                   message.highlights.every(isSavedPdfHighlight) ? message.highlights : undefined;
                 const edit = message.commentEdit && { ...message.commentEdit, editor: this.history.user };
                 const commentEdit = isSavedPdfCommentEdit(edit) ? edit : undefined;
-                if (!isPdfAnnotationActivity(activity) || (!highlights && !commentEdit)) throw new Error('Invalid annotation change.');
+                const threadEntry = isSavedThreadEntry(message.threadEntry) ? message.threadEntry : undefined;
+                if (!isPdfAnnotationActivity(activity) || (!highlights && !commentEdit && !threadEntry)) throw new Error('Invalid annotation change.');
                 await trackHistoryWrite(this.history.recordAnnotation(document.uri, revision, id, activity, highlights, commentEdit,
-                  message.updatesHighlight === true ? true : undefined));
+                  message.updatesHighlight === true ? true : undefined, threadEntry));
               }
             } catch (error) {
               console.error('PDF annotation save:', error);
@@ -300,6 +301,7 @@ export function activate(context: vscode.ExtensionContext): void {
     zoomOut: { type: 'zoomPdf', action: 'out' },
     actualSize: { type: 'zoomPdf', action: 'actualSize' },
     fitPage: { type: 'zoomPdf', action: 'fitPage' },
+    toggleResolvedComments: { type: 'toggleResolvedComments' },
     openDocumentComments: { type: 'openDocumentComments' },
     addComment: { type: 'addComment' },
     highlightSelection: { type: 'highlightSelection' },

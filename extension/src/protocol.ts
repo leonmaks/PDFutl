@@ -1,8 +1,8 @@
-import type { PdfCommentsMessage, PdfCommentsRequest } from './pdfCommentsProtocol';
+import type { PdfCommentsMessage, PdfCommentsRequest, PdfThreadRequest, PdfThreadMessage } from './pdfCommentsProtocol';
 import type { PdfOutlineRequest, PdfOutlineResponse } from './outlineProtocol';
 import type { PdfSearchMessage, PdfSearchRequest } from './pdfSearchProtocol';
 import type { PdfZoomCommand, PdfStatusState } from './pdfStatusProtocol';
-import type { PdfAnnotationActivity, PdfAnnotationUndo, PdfFragment, PdfReadingPosition, SavedPdfCommentEdit, SavedPdfHighlight } from './pdfAnnotationActivity';
+import type { PdfAnnotationActivity, PdfAnnotationUndo, PdfFragment, PdfReadingPosition, SavedThreadEntry, SavedPdfCommentEdit, SavedPdfHighlight } from './pdfAnnotationActivity';
 
 export type ViewerMessage =
   | { type: 'ready' | 'openAnotherPdf' | 'saveAnnotatedCopy' | 'requestReadingHint' }
@@ -10,11 +10,12 @@ export type ViewerMessage =
   | { type: 'toggleFullscreen' }
   | { type: 'exitFullscreen' }
   | { type: 'toggleCleanReading' }
+  | PdfThreadMessage
   | PdfCommentsMessage
   | PdfSearchMessage
   | PdfStatusState
   | { type: 'annotationSaved'; id: string; activity: PdfAnnotationActivity | PdfAnnotationUndo;
-      highlights?: readonly SavedPdfHighlight[]; updatesHighlight?: true; commentEdit?: Omit<SavedPdfCommentEdit, 'editor'> }
+      threadEntry?: SavedThreadEntry; highlights?: readonly SavedPdfHighlight[]; updatesHighlight?: true; commentEdit?: Omit<SavedPdfCommentEdit, 'editor'> }
   | { type: 'readingPosition'; position: PdfReadingPosition }
   | PdfOutlineResponse
   | { type: 'openError'; message: string }
@@ -22,15 +23,16 @@ export type ViewerMessage =
   | { type: 'exportFailed'; requestId: string; message: string };
 
 export type PdfViewCommand =
-  | { type: 'focusFind' | 'openDocumentComments' | 'togglePageComments' | 'undoAnnotation' | 'addComment' | 'highlightSelection' }
+  | { type: 'focusFind' | 'openDocumentComments' | 'toggleResolvedComments' | 'togglePageComments' | 'undoAnnotation' | 'addComment' | 'highlightSelection' }
   | { type: 'moveSearch'; direction: 1 | -1 }
   | PdfZoomCommand;
 
 export type HostMessage =
-  | { type: 'open'; name: string; bytes: ArrayBuffer; user: string; highlights: readonly SavedPdfHighlight[]; commentEdits: readonly SavedPdfCommentEdit[] }
+  | { type: 'open'; nativeThreads?: boolean; threadEntries?: readonly SavedThreadEntry[]; name: string; bytes: ArrayBuffer; user: string; highlights: readonly SavedPdfHighlight[]; commentEdits: readonly SavedPdfCommentEdit[] }
   | PdfOutlineRequest
   | { type: 'revealFragment'; fragment: PdfFragment }
   | PdfViewCommand
+  | PdfThreadRequest
   | PdfCommentsRequest
   | PdfSearchRequest
   | { type: 'showReadingHint' }

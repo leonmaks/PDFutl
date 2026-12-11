@@ -61,11 +61,12 @@ export function createPdfCommentsForm(container: HTMLElement, send: (message: Pd
       const item = button.parentElement!;
       const current = list.children.item(index);
       if (current !== item) list.insertBefore(item, current);
-      const labels = [row.text, 'Page ' + row.page, row.author, 'created: ' + row.created + ' · edited: ' + row.edited];
+      const labels = [row.resolved ? '✓ ' + row.text : row.text, 'Page ' + row.page, row.author, 'created: ' + row.created + ' · edited: ' + row.edited];
       labels.forEach((label, i) => {
         if (button.children[i].textContent !== label) button.children[i].textContent = label;
       });
-      button.title = row.text;
+      button.classList.toggle('pdf-comment-resolved', !!row.resolved);
+      button.title = row.resolved ? 'Resolved · ' + row.text : row.text;
     });
     status.textContent = state.rows.length ? '' : 'No comments in this document.';
     if (activeKey !== state.activeKey) {

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import * as vscode from 'vscode';
-import { isPdfAnnotationActivity, isPdfAnnotationUndo, isSavedPdfCommentEdit, isSavedPdfHighlight, openAnnotationActivityCommand, pdfCommentKey, type PdfAnnotationActivity, type PdfAnnotationUndo, type PdfReadingPosition, type SavedPdfCommentEdit, type SavedPdfHighlight } from './pdfAnnotationActivity';
+import { isPdfAnnotationActivity, isPdfAnnotationUndo, isSavedPdfCommentEdit, isSavedThreadEntry, type SavedThreadEntry, isSavedPdfHighlight, openAnnotationActivityCommand, pdfCommentKey, type PdfAnnotationActivity, type PdfAnnotationUndo, type PdfReadingPosition, type SavedPdfCommentEdit, type SavedPdfHighlight } from './pdfAnnotationActivity';
 import { formatPdfTimelineDate, pdfTimelineSource } from './pdfTimelineDate';
 
 interface SavedCopy {
@@ -21,6 +21,7 @@ interface AnnotationRecord {
   readonly activity: PdfAnnotationActivity | PdfAnnotationUndo;
   readonly highlights?: readonly SavedPdfHighlight[];
   readonly updatesHighlight?: true;
+  readonly threadEntry?: SavedThreadEntry;
   readonly commentEdit?: SavedPdfCommentEdit;
 }
 
@@ -121,18 +122,25 @@ export class PdfHistory implements vscode.TimelineProvider, vscode.Disposable {
     return record && samePdfFile(uri, this.snapshotUri(record)) ? vscode.Uri.file(record.exported) : uri;
   }
 
-  async readAnnotations(uri: vscode.Uri, revision: string): Promise<{ highlights: SavedPdfHighlight[]; commentEdits: SavedPdfCommentEdit[] }> {
+  async readAnnotations(uri: vscode.Uri, revision: string): Promise<{ highlights: SavedPdfHighlight[]; commentEdits: SavedPdfCommentEdit[]; threadEntries: SavedThreadEntry[] }> {
     const key = annotationKey(uri, revision);
     await this.annotationWrites.get(key)?.catch(() => {});
     const records = await this.readAnnotationRecords(match => match[2] === key);
     const undone = new Set(records.flatMap(record => record.activity.kind === 'undo' ? [record.activity.operationId] : []));
     const highlights = new Map<string, SavedPdfHighlight>();
+    const entries = new Map<string, SavedThreadEntry>();
     const commentEdits = new Map<string, SavedPdfCommentEdit>();
     for (const record of records.sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))) {
       if (record.activity.kind === 'undo' || undone.has(record.id)) continue;
       for (const highlight of record.highlights ?? []) {
         const key = `${highlight.pageObjectNumber}:${highlight.name}`;
         if (!record.updatesHighlight || highlights.has(key)) highlights.set(key, highlight);
+      }
+      if (record.threadEntry) {
+        const entry = record.threadEntry;
+        const key = JSON.stringify([entry.root, entry.name]);
+        if (entry.removed) entries.delete(key);
+        else entries.set(key, entry);
       }
       if (record.commentEdit) {
         const edit = record.commentEdit;
@@ -145,11 +153,11 @@ export class PdfHistory implements vscode.TimelineProvider, vscode.Disposable {
         commentEdits.set(key, { ...edit, commentDates });
       }
     }
-    return { highlights: [...highlights.values()], commentEdits: [...commentEdits.values()] };
+    return { threadEntries: [...entries.values()], highlights: [...highlights.values()], commentEdits: [...commentEdits.values()] };
   }
 
   async recordAnnotation(uri: vscode.Uri, revision: string, id: string, activity: AnnotationRecord['activity'],
-    highlights?: readonly SavedPdfHighlight[], commentEdit?: SavedPdfCommentEdit, updatesHighlight?: true): Promise<void> {
+    highlights?: readonly SavedPdfHighlight[], commentEdit?: SavedPdfCommentEdit, updatesHighlight?: true, threadEntry?: SavedThreadEntry): Promise<void> {
     if (uri.scheme !== 'file' || !/\.pdf$/i.test(uri.path)) return;
     const key = annotationKey(uri, revision);
     const write = (this.annotationWrites.get(key)?.catch(() => {}) ?? Promise.resolve()).then(async () => {
@@ -160,7 +168,7 @@ export class PdfHistory implements vscode.TimelineProvider, vscode.Disposable {
         if (!isPdfAnnotationActivity(original?.activity)) throw new Error('The original annotation operation could not be found.');
       }
       const record: AnnotationRecord = {
-        id, resource: uri.fsPath, timestamp: Date.now(), user: this.user, activity, highlights, commentEdit, updatesHighlight,
+        id, resource: uri.fsPath, timestamp: Date.now(), user: this.user, activity, highlights, commentEdit, updatesHighlight, threadEntry,
       };
       await mkdir(this.directory.fsPath, { recursive: true });
       await this.publishRecord(prefix + id + '.json', record);
@@ -284,7 +292,7 @@ export class PdfHistory implements vscode.TimelineProvider, vscode.Disposable {
       const activity = reverted ? originals.get(event.operationId) : event;
       if (!activity) return [];
       const isComment = activity.kind !== 'highlight';
-      const action = activity.kind === 'commentDeleted' ? 'Comment deleted' : activity.kind === 'commentEdited' ? 'Comment edited' : isComment ? 'Comment added' : 'Highlight added';
+      const action = activity.kind === 'commentReply' ? 'Reply added' : activity.kind === 'commentResolved' ? 'Comment resolved' : activity.kind === 'commentReopened' ? 'Comment reopened' : activity.kind === 'commentDeleted' ? 'Comment deleted' : activity.kind === 'commentEdited' ? 'Comment edited' : isComment ? 'Comment added' : 'Highlight added';
       const eventName = reverted ? `Undo · ${action}` : action;
       const page = `Page ${activity.fragment.pageIndex + 1}`;
       const label = isComment ? `${eventName} · ${activity.comment.replace(/\s+/g, ' ')}` : eventName;
@@ -310,6 +318,7 @@ export class PdfHistory implements vscode.TimelineProvider, vscode.Disposable {
         user: typeof record.user === 'string' ? record.user : undefined,
         highlights: Array.isArray(record.highlights) ? record.highlights.filter(isSavedPdfHighlight) : undefined,
         updatesHighlight: record.updatesHighlight === true ? true : undefined,
+        threadEntry: isSavedThreadEntry(record.threadEntry) ? record.threadEntry : undefined,
         commentEdit: isSavedPdfCommentEdit(record.commentEdit) ? record.commentEdit : undefined,
       };
     }));

@@ -12,11 +12,12 @@ import { historyPlugin } from '@embedpdf/react/history';
 import { interactionPlugin } from '@embedpdf/react/interaction';
 import { outlinePlugin, useOutline } from '@embedpdf/react/outline';
 import type { PdfBookmark } from './outlineProtocol';
-import type { PdfFragment, PdfReadingPosition, SavedPdfCommentEdit, SavedPdfHighlight } from './pdfAnnotationActivity';
+import type { PdfFragment, PdfReadingPosition, SavedPdfCommentEdit, SavedThreadEntry, SavedPdfHighlight } from './pdfAnnotationActivity';
 import type { HostMessage, ViewerMessage } from './protocol';
 import type { PdfSearchMessage } from './pdfSearchProtocol';
 import { clampPdfZoom, type PdfStatusState } from './pdfStatusProtocol';
 import { PdfSearch, type PdfSearchHandle } from './pdfSearch';
+import { usePdfThreadWindow } from './pdfThreadWindow';
 import { documentCommentRows, PageComments, PdfAnnotationOverlay, usePdfAnnotations } from './pdfAnnotations';
 import { commentPlacementPlugin, PageCommentMarkers } from './pdfCommentMarkers';
 import './viewer.css';
@@ -243,8 +244,8 @@ function PdfOutlineBridge() {
   return null;
 }
 
-function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscreen, cleanReading }: {
-  name: string | undefined; user: string; highlights: readonly SavedPdfHighlight[];
+function PdfDocument({ name, user, nativeThreads, threadEntries, highlights, commentEdits, unrestored, fullscreen, cleanReading }: {
+  name: string | undefined; nativeThreads: boolean; threadEntries: readonly SavedThreadEntry[]; user: string; highlights: readonly SavedPdfHighlight[];
   commentEdits: readonly SavedPdfCommentEdit[]; unrestored: readonly SavedPdfCommentEdit[];
   fullscreen: boolean; cleanReading: boolean;
 }) {
@@ -265,7 +266,7 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
   const pendingAnnotation = useRef<{ id: string; resolve: () => void; reject: (reason: Error) => void } | undefined>(undefined);
   const pages = usePageList();
   const stage = useStage();
-  const annotations = usePdfAnnotations(user, highlights, commentEdits, unrestored, message => new Promise<void>((resolve, reject) => {
+  const annotations = usePdfAnnotations(user, highlights, commentEdits, unrestored, threadEntries, message => new Promise<void>((resolve, reject) => {
     pendingAnnotation.current = { id: message.id, resolve, reject };
     bridge.postMessage(message);
   }));
@@ -273,6 +274,7 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
   const { threads, datesFor, restoring, open: openComment, clearCard } = annotations;
   const cardOpen = Boolean(annotations.card);
   const activeKey = annotations.card && 'ref' in annotations.card ? annotationKey(annotations.card.ref) : undefined;
+  usePdfThreadWindow(annotations, nativeThreads, bridge.postMessage);
   useEffect(() => {
     if (commentsSubscription?.active && !restoring) {
       bridge.postMessage({ type: 'pdfutl.commentsState', state: { rows: documentCommentRows(threads, datesFor), cardOpen, activeKey } });
@@ -285,7 +287,7 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
       if (message?.type !== 'pdfutl.commentSelect') return;
       for (const thread of threads) {
         const item = [thread.root, ...thread.replies].find(item => annotationKey(item.ref) === message.key);
-        if (item?.contents?.trim()) { openComment(item, true); return; }
+        if (item?.contents?.trim()) { openComment(item, true, true); return; }
       }
     }
     window.addEventListener('message', select);
@@ -301,6 +303,10 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
   useEffect(() => {
     const dispose = (event: MessageEvent<HostMessage>) => {
       switch (event.data?.type) {
+        case 'toggleResolvedComments':
+          annotations.setShowResolved(value => !value);
+          clearCard();
+          return;
         case 'openDocumentComments':
           bridge.postMessage({ type: 'pdfutl.openComments' });
           return;
@@ -346,13 +352,16 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
     };
     window.addEventListener('message', dispose);
     function commentsShortcut(event: KeyboardEvent) {
-      if (event.code !== 'KeyM' || !event.ctrlKey || !event.altKey || event.shiftKey || event.metaKey ||
+      if (event.code !== 'KeyM' || !event.ctrlKey || !event.altKey || event.metaKey ||
           event.isComposing || event.getModifierState('AltGraph')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (!event.repeat) bridge.postMessage({ type: 'pdfutl.openComments' });
+      if (event.repeat) return;
+      if (event.shiftKey) { annotations.setShowResolved(value => !value); clearCard(); }
+      else bridge.postMessage({ type: 'pdfutl.openComments' });
     }
     window.addEventListener('keydown', commentsShortcut, true);
+    bridge.postMessage({ type: 'pdfutl.threadReady' });
     bridge.postMessage({ type: 'pdfutl.commentsReady' });
     bridge.postMessage({ type: 'opened' });
     return () => {
@@ -472,18 +481,17 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
             <Scrollbar axis="y" autoHide={false} className="pdf-scrollbar" style={{ width: 10, bottom: 'var(--pdf-scrollbar-bottom, 0px)' }} />
             <Scrollbar axis="x" autoHide={false} className="pdf-scrollbar" style={{ height: 10, right: 'var(--pdf-scrollbar-right, 0px)' }} />
           </>}
-          <PdfAnnotationOverlay annotations={annotations} />
+          <PdfAnnotationOverlay annotations={annotations} nativeThreads={nativeThreads} />
         </>}>
           {page => <div className="page-paper" data-pdf-page={page.pageIndex + 1} onPointerDown={() => {
             setFragment(undefined);
-            annotations.clearCard();
           }} onClick={event => {
             const bounds = event.currentTarget.parentElement?.closest('.stage')?.getBoundingClientRect();
             if (bounds) annotations.openAt({ x: event.clientX - bounds.left, y: event.clientY - bounds.top });
           }}>
           <div className="search-background"><SearchLayer /></div>
           <div className="page-art"><RenderLayer /></div>
-          <AnnotationLayer />
+          <AnnotationLayer renderers={annotations.renderers} />
           <SelectionLayer />
           {!cleanReading && <PageCommentMarkers threads={threads} annotations={annotations} />}
           {fragment && page.ref.objectNumber === fragmentPage?.ref.objectNumber && <div className="timeline-fragment" aria-hidden="true" style={{
@@ -499,7 +507,7 @@ function PdfDocument({ name, user, highlights, commentEdits, unrestored, fullscr
 
 function App() {
   const [session, setSession] = useState<{
-    engine: Awaited<ReturnType<typeof createPdfEngine>>; source: InitialDocument; user: string;
+    engine: Awaited<ReturnType<typeof createPdfEngine>>; source: InitialDocument; nativeThreads: boolean; threadEntries: readonly SavedThreadEntry[]; user: string;
     highlights: readonly SavedPdfHighlight[]; commentEdits: readonly SavedPdfCommentEdit[]; unrestored: readonly SavedPdfCommentEdit[];
   }>();
   const [error, setError] = useState('');
@@ -568,7 +576,7 @@ function App() {
         const engine = await createPdfEngine();
         const { bytes, unrestored } = await restoreOtherEditors(engine, message.bytes, message.user, message.commentEdits);
         setSession({ engine, source: { source: { kind: 'bytes', bytes }, name: message.name },
-          user: message.user, highlights: message.highlights, commentEdits: message.commentEdits, unrestored });
+          nativeThreads: !!message.nativeThreads, threadEntries: message.threadEntries ?? [], user: message.user, highlights: message.highlights, commentEdits: message.commentEdits, unrestored });
       } catch (reason) {
         const details = messageOf(reason);
         setError(details);
@@ -596,7 +604,7 @@ function App() {
     <DocumentGate fallback={opening} error={pdf => failed(messageOf(pdf.error))}
       locked={() => failed('This PDF requires a password.')}>
       {showReadingHint && <div className="pdf-notice" role="status">Press Ctrl+Shift+F11 to return to the reading controls.</div>}
-      <PdfDocument name={session.source.name} user={session.user} highlights={session.highlights} fullscreen={fullscreen}
+      <PdfDocument name={session.source.name} user={session.user} nativeThreads={session.nativeThreads} threadEntries={session.threadEntries} highlights={session.highlights} fullscreen={fullscreen}
         cleanReading={cleanReading}
         commentEdits={session.commentEdits} unrestored={session.unrestored} />
     </DocumentGate>

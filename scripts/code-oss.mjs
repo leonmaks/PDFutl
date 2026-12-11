@@ -448,7 +448,7 @@ function prepareWorkbenchWorkerRequests() {
 function preparePdfEditorToolbar() {
   const editorDir = 'workbench/browser/parts/editor';
   for (const [directory, file] of [['workbench', 'pdfEditorStatus.ts'], ['workbench', 'pdfSearchWindow.ts'],
-    ['workbench', 'pdfCommentsForm.ts'], ['extension/src', 'pdfCommentsProtocol.ts'], ['extension/src', 'pdfToolForm.ts'],
+    ['workbench', 'pdfCommentsForm.ts'], ['workbench', 'pdfThreadForm.ts'], ['extension/src', 'pdfCommentsProtocol.ts'], ['extension/src', 'pdfToolForm.ts'],
     ['extension/src', 'pdfSearchForm.ts'], ['extension/src', 'pdfSearchProtocol.ts'], ['extension/src', 'pdfStatusProtocol.ts']]) {
     const implementation = readFileSync(join(root, directory, file));
     const target = join(codeOss, 'src', 'vs', editorDir, file);
@@ -498,6 +498,18 @@ function preparePdfEditorToolbar() {
 
 	async getCursorScreenPoint(`));
   const cursorResult = 'Promise<{ readonly point: IPoint; readonly display: IRectangle; readonly workArea: IRectangle';
+  patchCodeOssSource('platform/native/common/native.ts', source => source.includes('fitPdfThreadHeight(') ? source :
+    source.replace('\tsetPdfToolOwner(', '\tfitPdfThreadHeight(toolId: number, contentHeight: number): Promise<void>;\n\tsetPdfToolOwner('));
+  patchCodeOssSource('workbench/test/electron-browser/workbenchTestServices.ts', source => source.includes('fitPdfThreadHeight(') ? source :
+    source.replace('\tasync setPdfToolOwner(', '\tasync fitPdfThreadHeight(): Promise<void> { }\n\tasync setPdfToolOwner('));
+  patchCodeOssSource(nativeFolder + '/nativeHostMainService.ts', source => source.includes('async fitPdfThreadHeight(') ? source :
+    source.replace('import { attachPdfToolWindow }', 'import { attachPdfToolWindow, fitPdfThreadHeight }')
+      .replace('\tasync setPdfToolOwner(', `\tasync fitPdfThreadHeight(windowId: number | undefined, toolId: number, contentHeight: number): Promise<void> {
+		const tool = this.auxiliaryWindowsMainService.getWindows().find(w => w.id === toolId && w.parentId === windowId)?.win;
+		if (tool) fitPdfThreadHeight(tool, contentHeight);
+	}
+
+	async setPdfToolOwner(`));
   const windowCursorResult = `${cursorResult}; readonly contentBounds?: IRectangle }>`;
   patchCodeOssSource('platform/native/common/native.ts', source => source.replace(
     `getCursorScreenPoint(): ${cursorResult} }>`,
