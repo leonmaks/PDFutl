@@ -118,6 +118,7 @@ function prepare() {
   preparePdfThemeName();
   preparePdfWindowZoom();
   preparePdfFullscreen();
+  preparePdfWindowStartup();
   preparePdfEditorToolbar();
   prepareWorkbenchWorkerRequests();
   patchCodeOssSource('workbench/contrib/customEditor/browser/customEditorInput.ts', source => {
@@ -482,6 +483,9 @@ function preparePdfEditorToolbar() {
       .replace(/\r?\n\t\tif \(input\.viewType === 'pdfutl\.viewer'\) \{\s*this\._webviewVisibleDisposables\.add\(this\.pdfInstantiationService\.invokeFunction\(listenForPdfSearchWindow, input, this\.group\)\);\s*\}/g, ''));
 
   const nativeFolder = 'platform/native/electron-main';
+  const layout = readFileSync(join(root, 'workbench', 'pdfRevealLayout.ts'));
+  const layoutTarget = join(codeOss, 'src', 'vs', nativeFolder, 'pdfRevealLayout.ts');
+  if (!existsSync(layoutTarget) || !layout.equals(readFileSync(layoutTarget))) writeFileSync(layoutTarget, layout);
   const helper = readFileSync(join(root, 'workbench', 'pdfToolOwner.ts'));
   const nativeTarget = join(codeOss, 'src', 'vs', nativeFolder, 'pdfToolOwner.ts');
   if (!existsSync(nativeTarget) || !helper.equals(readFileSync(nativeTarget))) writeFileSync(nativeTarget, helper);
@@ -510,6 +514,21 @@ function preparePdfEditorToolbar() {
 	}
 
 	async setPdfToolOwner(`));
+  patchCodeOssSource('platform/native/common/native.ts', source => source.includes('revealPdfTarget(') ? source :
+    source.replace('setPdfToolOwner(toolId: number, ownerId: number)',
+      'revealPdfTarget(ownerId: number, viewport: IRectangle, fragment: IRectangle, travel: IRectangle, comment: boolean): Promise<IPoint>;\n\tsetPdfToolOwner(toolId: number, ownerId: number, thread: boolean)'));
+  patchCodeOssSource('workbench/test/electron-browser/workbenchTestServices.ts', source => source.includes('revealPdfTarget(') ? source :
+    source.replace('async setPdfToolOwner(', 'async revealPdfTarget() { return { x: 0, y: 0 }; }\n\tasync setPdfToolOwner('));
+  patchCodeOssSource(nativeFolder + '/nativeHostMainService.ts', source => source.includes('revealPdfTarget(') ? source :
+    source.replace('import { attachPdfToolWindow, fitPdfThreadHeight }', 'import { attachPdfToolWindow, fitPdfThreadHeight, revealPdfTarget }')
+      .replace('async setPdfToolOwner(windowId: number | undefined, toolId: number, ownerId: number)', `async revealPdfTarget(windowId: number | undefined, ownerId: number, viewport: IRectangle, fragment: IRectangle, travel: IRectangle, comment: boolean): Promise<IPoint> {
+		const owner = ownerId === windowId ? this.codeWindowById(ownerId)?.win :
+			this.auxiliaryWindowsMainService.getWindows().find(w => w.id === ownerId && w.parentId === windowId)?.win;
+		return owner ? revealPdfTarget(owner, viewport, fragment, travel, comment) : { x: 0, y: 0 };
+	}
+
+	async setPdfToolOwner(windowId: number | undefined, toolId: number, ownerId: number, thread: boolean)`)
+      .replace('attachPdfToolWindow(auxiliary.win, owner);', 'attachPdfToolWindow(auxiliary.win, owner, thread);'));
   const windowCursorResult = `${cursorResult}; readonly contentBounds?: IRectangle }>`;
   patchCodeOssSource('platform/native/common/native.ts', source => source.replace(
     `getCursorScreenPoint(): ${cursorResult} }>`,
@@ -523,6 +542,43 @@ function preparePdfEditorToolbar() {
     '\t\t\t: this.windowById(options.targetWindowId, windowId)?.win?.getContentBounds();',
     '\t\treturn { point, display: display.bounds, workArea: display.workArea, contentBounds };',
   ].join('\n')));
+}
+
+function preparePdfWindowStartup() {
+  function patch(file, before, after) {
+    patchCodeOssSource(file, source => {
+      if (source.includes(after)) return source;
+      if (!source.includes(before)) throw new Error('Unexpected window startup code in ' + file);
+      return source.replace(before, after);
+    });
+  }
+
+  // Match the native surface and HTML on first launch, before a theme has been saved.
+  patch('platform/theme/electron-main/themeMainServiceImpl.ts',
+    "const DEFAULT_BG_DARK = '#1F1F1F';", "const DEFAULT_BG_DARK = '#242424';");
+  patch('code/electron-browser/workbench/workbench.ts', 'let shellBackground;', "let shellBackground = '#242424';");
+  patch('code/electron-browser/workbench/workbench.ts', 'shellBackground = splashColors?.background;',
+    'shellBackground = splashColors?.background ?? shellBackground;');
+
+  // Only PDF tools have a separate show step, via setPdfToolOwner after their first paint.
+  const browser = 'workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.ts';
+  patch(browser, 'readonly backgroundColor?: string;', 'readonly backgroundColor?: string;\n\treadonly pdfTool?: boolean;');
+  patch(browser, "'popup=yes',", "'popup=yes',\n\t\t\toptions?.pdfTool ? 'pdf-tool=yes' : undefined,");
+  patch('platform/auxiliaryWindow/electron-main/auxiliaryWindowsMainService.ts',
+    'this.pendingWindowOptionsQueue.push(',
+    "if (details.features.split(',').includes('pdf-tool=yes')) options.show = false;\n\t\tthis.pendingWindowOptionsQueue.push(");
+
+  // Dev builds load hundreds of individual editor/contribution stylesheets. Keep
+  // shell, controls, theme updates and the packaged workbench CSS bundle intact.
+  patch('workbench/services/auxiliaryWindow/electron-browser/auxiliaryWindowService.ts',
+    'super.createContainer(auxiliaryWindow, disposables)', 'super.createContainer(auxiliaryWindow, disposables, options)');
+  patch(browser, 'this.applyCSS(auxiliaryWindow, disposables)', 'this.applyCSS(auxiliaryWindow, disposables, options?.pdfTool)');
+  patch(browser, 'private applyCSS(auxiliaryWindow: CodeWindow, disposables: DisposableStore)',
+    'private applyCSS(auxiliaryWindow: CodeWindow, disposables: DisposableStore, pdfTool?: boolean)');
+  patch(browser, 'function cloneNode(originalNode: Element): void {',
+    `function cloneNode(originalNode: Element): void {
+			if (pdfTool && originalNode instanceof HTMLLinkElement &&
+				(originalNode.href.includes('/vs/editor/contrib/') || originalNode.href.includes('/vs/workbench/contrib/'))) return;`);
 }
 
 function preparePdfFullscreen() {

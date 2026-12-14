@@ -4,14 +4,17 @@ import {
   annotationKey, useAnnotation, useAnnotationAnchor, useAnnotationState, useCommentThreads,
   type Annotation, type AnnotationBundle, type AnnotationRef,
 } from '@embedpdf/react/annotation';
-import { usePageList } from '@embedpdf/react/runtime';
+import { useCapability, usePageList } from '@embedpdf/react/runtime';
+import type { ChangeOp } from '@embedpdf/engine-core';
 import { useHistory } from '@embedpdf/react/history';
 import { SelectionMenu, useSelection } from '@embedpdf/react/selection';
 import { useStage, useStageState } from '@embedpdf/react/stage';
 import { formatPdfTimelineDate } from './pdfTimelineDate';
-import type { PdfCommentRow } from './pdfCommentsProtocol';
+import type { PdfDocumentCommentRow } from './pdfCommentsProtocol';
+import { commentContext } from './pdfCommentContext';
 import { pdfCommentKey, type CommentDates, type SavedPdfCommentEdit, type SavedPdfHighlight, type SavedThreadEntry } from './pdfAnnotationActivity';
 import type { ViewerMessage } from './protocol';
+import type { RevealTarget } from './pdfReveal';
 
 const colors = [
   { name: 'Yellow', value: '#ffe066' },
@@ -27,7 +30,7 @@ export type CommentThread = ReturnType<typeof useCommentThreads>[number];
 export const isResolved = (thread: Pick<CommentThread, 'review'>) => thread.review.lastChange?.state === 'completed';
 const markKey = (page: number, name: string) => `${page}:${name}`;
 const hasText = (item: Annotation) => Boolean(item.contents?.trim());
-export const hasComment = (thread: CommentThread) => hasText(thread.root) || thread.replies.some(hasText);
+export const hasComment = (thread: Pick<CommentThread, 'root' | 'replies'>) => hasText(thread.root) || thread.replies.some(hasText);
 export const authorOf = (item: Annotation) => item.author || item.createdBy || 'Unknown author';
 
 export function formatCommentDate(value: string | null) {
@@ -110,12 +113,14 @@ function stepAnnotationHistory(history: ReturnType<typeof useHistory>, direction
 
 export function usePdfAnnotations(
   user: string, highlights: readonly SavedPdfHighlight[], edits: readonly SavedPdfCommentEdit[],
-  unrestored: readonly SavedPdfCommentEdit[], entries: readonly SavedThreadEntry[], post: (message: AnnotationMessage) => Promise<void>,
+  unrestored: readonly SavedPdfCommentEdit[], entries: readonly SavedThreadEntry[], revealTarget: RevealTarget,
+  post: (message: AnnotationMessage) => Promise<void>,
 ) {
   const stage = useStage();
   const pages = usePageList();
   const selection = useSelection();
   const annotation = useAnnotation();
+  const context = useCapability(commentContext);
   const history = useHistory();
   const status = useAnnotationState(state => state.status);
   const allThreads = useCommentThreads();
@@ -361,6 +366,55 @@ export function usePdfAnnotations(
     });
   }
 
+  async function deleteAllComments() {
+    if (pending.current || restoring) return;
+    const commented = annotation.comments.listThreads().filter(hasComment);
+    const count = commented.reduce((total, thread) => total + [thread.root, ...thread.replies].filter(hasText).length, 0);
+    const first = commented[0]?.root;
+    const fragment = first && fragmentFor(first);
+    if (!fragment) return;
+    return runChange(async () => {
+      const removals = new Map<string, Annotation>();
+      const clears: Annotation[] = [];
+      const highlights: SavedPdfHighlight[] = [];
+      const edits: Omit<SavedPdfCommentEdit, 'editor'>[] = [];
+      const entries: SavedThreadEntry[] = [];
+      const ops: ChangeOp[] = [];
+      for (const { root, groupedParts, replies, review } of commented) {
+        for (const item of replies) removals.set(annotationKey(item.ref), item);
+        for (const ref of review.statusRefs) {
+          const item = annotation.get(ref);
+          if (item) removals.set(annotationKey(ref), item);
+        }
+        if (root.subtype === 'text' && !groupedParts.length) removals.set(annotationKey(root.ref), root);
+        else if (hasText(root)) clears.push(root);
+      }
+      for (const item of removals.values()) {
+        const child = savedChildren.current.get(annotationKey(item.ref));
+        if (child) entries.push({ ...child, removed: true });
+        else edits.push({ ref: item.ref, contents: '', removed: true });
+        // Deleting an ancestor in the PDF also removes its replies and review states.
+        if (item.reply && removals.has(annotationKey(item.reply.to))) continue;
+        ops.push({ type: 'annotations.delete', ref: item.ref });
+      }
+      for (const item of clears) {
+        if (!annotation.comments.canSetText(item.ref)) throw new Error('В документе есть защищённые комментарии.');
+        ops.push({ type: 'annotations.update', ref: item.ref, patch: { contents: '' } });
+        if (item.subtype === 'highlight' && item.nm && profileMarks.current.has(markKey(item.page.objectNumber, item.nm))) {
+          highlights.push({ ...saveHighlight(item), contents: null });
+        } else edits.push({ ref: item.ref, contents: '' });
+      }
+      await context.deleteComments(ops);
+      await saveChange({
+        activity: { kind: 'commentsDeleted', count, fragment: {
+          ...fragment, rect: { ...fragment.rect, width: Math.max(1, fragment.rect.width), height: Math.max(1, fragment.rect.height) },
+        } },
+        commentBatch: { edits, entries }, highlights, updatesHighlight: true,
+      });
+      setCard(undefined);
+    });
+  }
+
   function undo(expectedId?: string) {
     if (restoring || (!pending.current && !undoEntries.current.length)) return;
     void runChange(async () => {
@@ -401,14 +455,16 @@ export function usePdfAnnotations(
 
   const open = useCallback((item: Annotation, reveal = false, fromList = false) => {
     const root = annotation.comments.getThread(item.ref)?.root ?? item;
-    const bounds = stage.pageRectToViewport(root.page, root.rect);
-    const { width, height } = stage.getViewportSize();
-    if (reveal || !bounds || bounds.x + bounds.width <= 0 || bounds.y + bounds.height <= 0 || bounds.x >= width || bounds.y >= height) {
-      stage.reveal(root.page, { rect: root.rect, align: { y: 0.4 }, behavior: 'instant' });
+    if (!revealTarget(root.page, root.rect, root)) {
+      const bounds = stage.pageRectToViewport(root.page, root.rect);
+      const { width, height } = stage.getViewportSize();
+      if (reveal || !bounds || bounds.x + bounds.width <= 0 || bounds.y + bounds.height <= 0 || bounds.x >= width || bounds.y >= height) {
+        stage.reveal(root.page, { rect: root.rect, behavior: 'instant' });
+      }
     }
     setError('');
     setCard({ ref: item.ref, fromList });
-  }, [annotation, stage]);
+  }, [annotation, stage, revealTarget]);
 
   function openAt(point: { x: number; y: number }) {
     if (busy || selection.hasSelection()) return;
@@ -432,7 +488,7 @@ export function usePdfAnnotations(
   }
 
   return {
-    user, restoring, busy, error, threads, renderers, card, open, changeThread, setShowResolved,
+    user, restoring, busy, error, threads, allThreads, showResolved, renderers, card, open, changeThread, setShowResolved, deleteAllComments,
     canReply: (item: Annotation) => annotation.comments.canReply(item.ref),
     canResolve: (item: Annotation) => annotation.comments.canSetStatus(item.ref),
     openAt, startComment, edit, undo, datesFor,
@@ -447,11 +503,12 @@ export function usePdfAnnotations(
 
 export type PdfAnnotations = ReturnType<typeof usePdfAnnotations>;
 
-export function documentCommentRows(threads: PdfAnnotations['threads'], datesFor: PdfAnnotations['datesFor']): PdfCommentRow[] {
+export function documentCommentRows(threads: PdfAnnotations['threads'], datesFor: PdfAnnotations['datesFor']): PdfDocumentCommentRow[] {
   return threads.flatMap(thread => [thread.root, ...thread.replies].filter(hasText).map(item => {
     const dates = datesFor(item);
-    return { key: annotationKey(item.ref), resolved: isResolved(thread), page: thread.pageIndex + 1, author: authorOf(item),
-      text: item.contents!, created: formatCommentDate(dates.created), edited: formatCommentDate(dates.edited) };
+    return { key: annotationKey(item.ref), threadKey: annotationKey(thread.root.ref), resolved: isResolved(thread),
+      page: thread.pageIndex + 1, author: authorOf(item), text: item.contents!, createdAt: dates.created, editedAt: dates.edited,
+      created: formatCommentDate(dates.created), edited: formatCommentDate(dates.edited) };
   }));
 }
 

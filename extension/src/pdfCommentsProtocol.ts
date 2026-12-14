@@ -1,3 +1,5 @@
+import type { PdfTextSnippet } from './pdfSearchProtocol.js';
+
 export interface PdfCommentRow {
   key: string;
   page: number;
@@ -8,8 +10,19 @@ export interface PdfCommentRow {
   resolved?: boolean;
 }
 
+export interface PdfDocumentCommentRow extends PdfCommentRow {
+  threadKey: string;
+  createdAt: string | null;
+  editedAt: string | null;
+  snippet?: PdfTextSnippet;
+}
+
 export interface PdfCommentsState {
-  rows: readonly PdfCommentRow[];
+  rows: readonly PdfDocumentCommentRow[];
+  total: number;
+  busy: boolean;
+  exportReady: boolean;
+  error?: string;
   cardOpen: boolean;
   activeKey?: string;
 }
@@ -36,6 +49,7 @@ export type PdfThreadMessage =
 export type PdfCommentsRequest =
   | { type: 'pdfutl.commentsSync'; active: boolean }
   | { type: 'pdfutl.dismissComment' }
+  | { type: 'pdfutl.deleteAllComments' | 'pdfutl.exportComments' }
   | { type: 'pdfutl.commentSelect'; key: string };
 
 export type PdfCommentsMessage =

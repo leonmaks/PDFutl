@@ -1,3 +1,15 @@
+import type { PdfTextSnippet } from './pdfSearchProtocol.js';
+
+export function setPdfSnippet(element: HTMLElement, snippet: PdfTextSnippet | undefined, fallback: string) {
+  if (!snippet) {
+    element.textContent = fallback;
+    return;
+  }
+  const mark = globalThis.document.createElement('mark');
+  mark.textContent = snippet.match;
+  element.replaceChildren(snippet.before, mark, snippet.after);
+}
+
 export function createPdfToolForm(container: HTMLElement, prefix: string, tool: string, close: () => void) {
   const document = globalThis.document;
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text?: string) {

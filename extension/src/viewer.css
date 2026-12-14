@@ -1,6 +1,6 @@
 :root {
   color: var(--vscode-foreground, CanvasText);
-  background: var(--vscode-editor-background, Canvas);
+  background: var(--vscode-editor-background, #242424);
   font-family: var(--vscode-font-family);
   font-size: var(--vscode-font-size, 13px);
   --epdf-accent: var(--vscode-focusBorder, #0c7d9d);

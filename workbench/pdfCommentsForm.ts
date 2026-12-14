@@ -1,14 +1,44 @@
-import { createPdfToolForm } from './pdfToolForm.js';
+import { createPdfToolForm, setPdfSnippet } from './pdfToolForm.js';
 import type { PdfCommentsState, PdfCommentsRequest } from './pdfCommentsProtocol.js';
 
 export function createPdfCommentsForm(container: HTMLElement, send: (message: PdfCommentsRequest) => void, close: () => void) {
   const shell = createPdfToolForm(container, 'Comments in', 'comments', close);
-  const { element } = shell;
+  const { element, button } = shell;
   const list = element('ol', 'pdf-find-results pdf-comment-results');
   list.setAttribute('aria-label', 'Document comments');
   const status = element('div', 'pdf-find-status');
   status.setAttribute('role', 'status');
+  shell.body.classList.add('pdf-comments-body');
   shell.body.append(status, list);
+  const footer = element('footer', 'pdf-comments-footer');
+  const remove = button('pdf-comments-danger', 'Удалить все комментарии', 'Удалить все комментарии');
+  const exportComments = button('', 'Выгрузить комментарии в файл', 'Выгрузить комментарии в файл');
+  const closeWindow = button('', 'Закрыть окно', 'Закрыть окно');
+  footer.append(remove, exportComments, closeWindow);
+  const confirmation = element('dialog', 'pdf-comments-confirm');
+  const confirmText = element('p');
+  confirmText.id = 'pdf-comments-confirm-text';
+  confirmation.setAttribute('aria-labelledby', confirmText.id);
+  const confirmActions = element('div', 'pdf-comments-confirm-actions');
+  const cancel = button('', 'Отмена', 'Отмена');
+  const confirm = button('pdf-comments-danger', 'Удалить', 'Удалить');
+  confirmActions.append(cancel, confirm);
+  confirmation.append(confirmText, confirmActions);
+  shell.pane.append(footer, confirmation);
+  let total = 0;
+  remove.disabled = exportComments.disabled = true;
+  remove.addEventListener('click', () => {
+    confirmText.textContent = `Удалить все комментарии и ответы в этом документе, включая решённые (${total})?`;
+    confirmation.showModal();
+    cancel.focus();
+  });
+  cancel.addEventListener('click', () => confirmation.close());
+  confirm.addEventListener('click', () => {
+    confirmation.close();
+    send({ type: 'pdfutl.deleteAllComments' });
+  });
+  exportComments.addEventListener('click', () => send({ type: 'pdfutl.exportComments' }));
+  closeWindow.addEventListener('click', close);
   let cardOpen = false;
   const buttons = new Map<string, HTMLButtonElement>();
   let activeKey: string | undefined;
@@ -32,7 +62,7 @@ export function createPdfCommentsForm(container: HTMLElement, send: (message: Pd
     }
   });
   container.ownerDocument.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== 'Escape' || confirmation.open || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     if (event.repeat) return;
     if (cardOpen) send({ type: 'pdfutl.dismissComment' });
@@ -41,6 +71,9 @@ export function createPdfCommentsForm(container: HTMLElement, send: (message: Pd
 
   function update(state: PdfCommentsState) {
     cardOpen = state.cardOpen;
+    total = state.total;
+    remove.disabled = !total || state.busy;
+    exportComments.disabled = !total || state.busy || !state.exportReady;
     const keys = new Set(state.rows.map(row => row.key));
     for (const [key, button] of buttons) {
       if (keys.has(key)) continue;
@@ -52,8 +85,10 @@ export function createPdfCommentsForm(container: HTMLElement, send: (message: Pd
       if (!button) {
         button = element('button', 'pdf-find-result pdf-comment-result');
         button.dataset.key = row.key;
-        button.append(element('strong', 'pdf-comment-summary'), element('span', 'pdf-find-page'),
-          element('span', 'pdf-comment-author'), element('small', 'pdf-comment-dates'));
+        const meta = element('small', 'pdf-comment-meta');
+        meta.append(element('span', 'pdf-comment-author'), element('span'), element('span'));
+        button.append(element('span', 'pdf-comment-snippet'), element('span', 'pdf-find-page'),
+          element('strong', 'pdf-comment-summary'), meta);
         button.addEventListener('click', event => select(event.currentTarget as HTMLButtonElement));
         element('li').append(button);
         buttons.set(row.key, button);
@@ -61,14 +96,24 @@ export function createPdfCommentsForm(container: HTMLElement, send: (message: Pd
       const item = button.parentElement!;
       const current = list.children.item(index);
       if (current !== item) list.insertBefore(item, current);
-      const labels = [row.resolved ? '✓ ' + row.text : row.text, 'Page ' + row.page, row.author, 'created: ' + row.created + ' · edited: ' + row.edited];
+      const snippet = button.querySelector<HTMLElement>('.pdf-comment-snippet')!;
+      const signature = JSON.stringify(row.snippet) ?? '';
+      // Keep the previous snippet while the PDF text is being refreshed.
+      if (state.exportReady && snippet.dataset.source !== signature) {
+        setPdfSnippet(snippet, row.snippet, 'No anchored text');
+        snippet.dataset.source = signature;
+      }
+      const labels = ['Page ' + row.page, row.resolved ? '✓ ' + row.text : row.text,
+        row.author, 'created: ' + row.created, 'edited: ' + row.edited];
+      const fields = [button.children[1], button.children[2], ...button.children[3].children];
       labels.forEach((label, i) => {
-        if (button.children[i].textContent !== label) button.children[i].textContent = label;
+        if (fields[i].textContent !== label) fields[i].textContent = label;
       });
       button.classList.toggle('pdf-comment-resolved', !!row.resolved);
       button.title = row.resolved ? 'Resolved · ' + row.text : row.text;
     });
-    status.textContent = state.rows.length ? '' : 'No comments in this document.';
+    status.classList.toggle('pdf-comments-error', !!state.error);
+    status.textContent = state.error || (state.rows.length ? '' : total ? 'No visible comments.' : 'No comments in this document.');
     if (activeKey !== state.activeKey) {
       if (activeKey) buttons.get(activeKey)?.removeAttribute('aria-current');
       activeKey = state.activeKey;
@@ -84,6 +129,10 @@ export function createPdfCommentsForm(container: HTMLElement, send: (message: Pd
     focus() { ((activeKey && buttons.get(activeKey)) || list.querySelector('button') || shell.closeButton).focus(); },
     setDocument(target?: { name: string; path: string }) {
       cardOpen = false;
+      if (confirmation.open) confirmation.close();
+      total = 0;
+      remove.disabled = exportComments.disabled = true;
+      status.classList.remove('pdf-comments-error');
       activeKey = undefined;
       buttons.clear();
       shell.setTitle(target);

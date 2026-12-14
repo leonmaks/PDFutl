@@ -37,7 +37,7 @@ const launchEnv = portableArg ? { ...process.env } : appEnv;
 if (portableArg) {
   for (const key of ['ELECTRON_RUN_AS_NODE', 'VSCODE_DEV', 'VSCODE_PORTABLE']) delete launchEnv[key];
 }
-const workbenchArgs = (docs = []) => isolatedPortable ? [...profileArguments(profile), '--skip-welcome', '--skip-release-notes', ...docs] : portableArg ? docs : appArguments(profile, docs);
+const workbenchArgs = (docs = []) => isolatedPortable ? [...profileArguments(profile), '--skip-welcome', '--skip-release-notes', ...docs] : portableArg ? [...docs] : appArguments(profile, docs);
 const args = viewerOnly
   ? [join(root, 'scripts', 'viewer-test-host.cjs'), files[0], copyPath, profile]
   : workbenchArgs(editorWorkerOnly ? [files[0]] : files);
@@ -50,6 +50,18 @@ try {
   console.log(`Electron ${electronVersion}`);
   workbench = await app.firstWindow({ timeout: 60_000 });
   workbench.setDefaultTimeout(25_000);
+  if (!viewerOnly) {
+    // At DOM inspection time a blank native window may already have flashed.
+    await app.evaluate(({ app }) => {
+      app.on('browser-window-created', (_, win) => {
+        let painted = false;
+        win.once('ready-to-show', () => { painted = true; });
+        win.once('show', () => {
+          win.pdfutlFirstShow = { painted, background: win.getBackgroundColor(), owned: !!win.getParentWindow() };
+        });
+      });
+    });
+  }
   workbench.on('pageerror', error => console.error('Renderer:', error.message));
   // The second command-line file can still take focus after the first tab appears.
   if (!viewerOnly) {
@@ -61,6 +73,8 @@ try {
   else if (menusOnly) {
     await workbench.locator('.tab').filter({ hasText: basename(files[0]) }).first().click();
     await verifyPdfMenus(workbench, await pdfFrame(workbench, basename(files[0])));
+  } else if (process.argv.includes('--reveal')) {
+    await verifyToolOverlap(workbench);
   } else if (process.argv.includes('--threads')) {
     await verifyThreadDialog(workbench);
   } else if (commentsOnly) {
@@ -172,6 +186,10 @@ async function chooseMenubarAction(workbench, menu, label) {
   const dropdown = button.locator(':scope > .monaco-menu-container');
   await workbench.locator('.menubar-menu-button.open').waitFor({ state: 'hidden' });
   await button.press('ArrowDown');
+  // A just-closed tool window can leave the native focus transfer in progress.
+  await dropdown.waitFor({ timeout: 1500 }).catch(async () => {
+    if (!await dropdown.isVisible()) await button.click();
+  });
   const action = dropdown.getByText(label, { exact: true });
   await action.waitFor();
   // Code-OSS enables mouse-up actions after the menu opens.
@@ -1355,6 +1373,15 @@ async function openLegacyWorkspace() {
   }, 'Legacy saved workspace was open before restart')]);
 }
 
+async function reopenPdfInWorkbench(file) {
+  const args = workbenchArgs([file]).filter(arg => arg !== '--new-window');
+  const secondary = spawn(executable, [...args, '--reuse-window'], { env: launchEnv, stdio: 'ignore' });
+  await new Promise((resolve, reject) => {
+    secondary.on('error', reject);
+    secondary.on('exit', code => code === 0 ? resolve() : reject(new Error(`Reopening PDF exited with ${code}`)));
+  });
+}
+
 async function seedUntitledWorkspace() {
   const untitled = join(profile, 'Workspaces', 'legacy-untitled');
   await mkdir(untitled, { recursive: true });
@@ -1585,6 +1612,123 @@ async function verifyPageIndicator(frame) {
   assert.equal((await readingPosition(frame)).zoom, pageTwoPosition.zoom);
   await verifyPageIndicatorPosition(frame);
   console.log('Status-bar page counter jumps on Enter, validates the page number and cancels with Escape');
+}
+
+async function verifyToolOverlap(workbench) {
+  await workbench.locator('.tab').filter({ hasText: basename(files[0]) }).first().click();
+  const frame = await pdfFrame(workbench, basename(files[0]));
+  const paper = frame.locator('[data-pdf-page="1"]');
+  await waitForImage(paper);
+  const owner = await app.browserWindow(workbench);
+  const [origin, zoom] = await owner.evaluate(win => [win.getContentBounds(), win.webContents.getZoomFactor()]);
+  async function screenBox(locator) {
+    const b = await locator.boundingBox();
+    assert.ok(b);
+    return { x: origin.x + b.x * zoom, y: origin.y + b.y * zoom, width: b.width * zoom, height: b.height * zoom };
+  }
+  const intersects = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  const bounds = tool => tool.evaluate(win => win.getBounds());
+  async function cover(tool, target) {
+    const box = await screenBox(target);
+    await tool.evaluate((win, b) => win.setBounds(b), {
+      x: Math.round(box.x - 15), y: Math.round(box.y + box.height / 2), width: 300, height: 200,
+    });
+    const position = await bounds(tool);
+    assert.ok(intersects(box, position), 'Test window covers the target');
+    return position;
+  }
+
+  const popup = await findInPdf(frame, 'LEDGER');
+  await popup.getByText('1 of 3', { exact: true }).waitFor();
+  const search = await app.browserWindow(popup);
+  const hit = paper.locator('.search-background > div > *').nth(1);
+  const panel = await cover(search, hit);
+  const before = await screenBox(hit);
+  const results = popup.getByRole('list', { name: 'All matches' }).getByRole('button');
+  await results.nth(1).click();
+  await poll(async () => !intersects(await screenBox(hit), panel), 'The PDF scrolls out from behind Ctrl+F');
+  const after = await screenBox(hit);
+  assert.equal(after.x, before.x);
+  assert.ok(Math.abs(after.y + after.height - panel.y) < 5, 'Minimal vertical motion');
+  assert.deepEqual(await bounds(search), panel);
+  await results.nth(1).press('Shift+Enter');
+  await popup.getByText('1 of 3', { exact: true }).waitFor();
+  await results.nth(0).press('Enter');
+  await popup.getByText('2 of 3', { exact: true }).waitFor();
+  assert.deepEqual(await screenBox(hit), after, 'Already visible results stay still in both directions');
+  // At the document start there is nowhere above this panel to put the match.
+  const rail = frame.locator('.pdf-scrollbar[data-axis="y"]');
+  const railBox = await rail.boundingBox();
+  const thumb = await rail.locator('[data-embedpdf-scrollbar-thumb]').boundingBox();
+  assert.ok(railBox && thumb);
+  const railX = thumb.x + thumb.width / 2;
+  await workbench.mouse.move(railX, thumb.y + thumb.height / 2);
+  await workbench.mouse.down();
+  await workbench.mouse.move(railX, railBox.y + 1, { steps: 4 });
+  await workbench.mouse.up();
+  await poll(async () => Number(await rail.getAttribute('aria-valuenow')) <= 1,
+    'The document is at its upper scroll limit');
+  const firstHit = paper.locator('.search-background > div > *').first();
+  const first = await screenBox(firstHit);
+  const stage = await screenBox(frame.locator('.stage'));
+  const blocked = { x: Math.round(first.x - 12), y: Math.round(stage.y), width: 300, height: 190 };
+  await search.evaluate((win, b) => win.setBounds(b), blocked);
+  await app.evaluate(({ screen }) => {
+    globalThis.pdfutlCursor = screen.getCursorScreenPoint;
+    screen.getCursorScreenPoint = () => ({ x: -10000, y: -10000 });
+  });
+  try {
+    await popup.getByRole('searchbox').press('Shift+Enter');
+    await popup.getByText('1 of 3', { exact: true }).waitFor();
+    await poll(async () => !intersects(await bounds(search), await screenBox(firstHit)),
+      'At the page edge the panel moves aside if scrolling cannot help');
+    assert.deepEqual(await screenBox(firstHit), first, 'Fallback window move preserves the document');
+    await search.evaluate((win, b) => win.setBounds(b), blocked);
+    await poll(async () => intersects(await bounds(search), first), 'The search panel covers the match again');
+    const pointerPanel = await bounds(search);
+    await app.evaluate(({ screen }, b) => {
+      screen.getCursorScreenPoint = () => ({ x: b.x + 10, y: b.y + 10 });
+    }, pointerPanel);
+    await results.nth(0).click();
+    await popup.waitForTimeout(200);
+    assert.deepEqual(await bounds(search), pointerPanel, 'The search panel never moves from under the pointer');
+  } finally {
+    await app.evaluate(({ screen }) => { screen.getCursorScreenPoint = globalThis.pdfutlCursor; });
+  }
+  await closeSearch(frame);
+
+  await frame.locator('.preview').press('Control+Home');
+  await addReviewComment(frame, paper, 96, 'Check window geometry');
+  const card = await commentCard(frame);
+  const dialog = await app.browserWindow(card.page());
+  const opened = app.waitForEvent('window');
+  await frame.locator('.preview').press('Control+Alt+m');
+  const comments = await opened;
+  const row = comments.getByRole('button', { name: /Check window geometry/ });
+  await row.waitFor();
+  const list = await app.browserWindow(comments);
+  await verifyOwnedWindow(owner, list);
+  const text = paper.locator('.active-comment-fragment polygon').first();
+  const icon = paper.locator('.annotation-marker[aria-current="true"] svg');
+  const panelBounds = await cover(list, text);
+  await dialog.evaluate((win, b) => win.setBounds({ ...b, x: b.x + 120 }), panelBounds);
+  await app.evaluate(({ screen }, b) => {
+    screen.getCursorScreenPoint = () => ({ x: b.x + 10, y: b.y + 48 });
+  }, panelBounds);
+  try {
+    await row.click({ position: { x: 10, y: 12 } });
+    await poll(async () => {
+      const cardBounds = await bounds(dialog);
+      const selection = [await screenBox(text), await screenBox(icon)];
+      return !intersects(cardBounds, panelBounds) &&
+        selection.every(box => !intersects(box, cardBounds) && !intersects(box, panelBounds));
+    }, 'The fragment, marker, comment dialog and list are separate');
+  } finally {
+    await app.evaluate(({ screen }) => { screen.getCursorScreenPoint = globalThis.pdfutlCursor; });
+  }
+  assert.deepEqual(await bounds(list), panelBounds);
+  assert.ok(await row.evaluate(node => node === document.activeElement));
+  console.log('Overlapping Ctrl+F and comments windows uncover the fragment with stable list position and focus');
 }
 
 async function verifySearchScroll(frame) {
@@ -1913,6 +2057,9 @@ async function awaitSearchWindow(frame) {
 async function verifyOwnedWindow(owner, tool) {
   const id = await owner.evaluate(native => native.id);
   await poll(() => tool.evaluate((native, id) => native.getParentWindow()?.id === id, id), 'Tool belongs to the active editor window');
+  await poll(() => tool.evaluate(native => native.isVisible()), 'Tool is visible after painting');
+  assert.deepEqual(await tool.evaluate(native => native.pdfutlFirstShow),
+    { painted: true, background: '#242424', owned: true }, 'The first visible frame is painted, themed and attached');
   await owner.evaluate(native => native.minimize());
   await poll(() => tool.evaluate(native => !native.isVisible()), 'Minimizing the editor hides its tool');
   await owner.evaluate(native => native.restore());
@@ -2038,7 +2185,8 @@ async function verifyThreadDialog(workbench) {
   await app.evaluate(({ dialog }, path) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
   }, files[0]);
-  await workbench.keyboard.press('Control+o');
+  await workbench.bringToFront();
+  await chooseMenubarAction(workbench, 'File', 'Open File...');
   await tab.waitFor();
   frame = await pdfFrame(workbench, name);
   await waitForImage(frame.locator('[data-pdf-page="1"]'));
@@ -2120,13 +2268,17 @@ async function verifyDocumentComments(workbench) {
   await frame.locator('[data-pdf-page="2"]').scrollIntoViewIfNeeded();
   await addReviewComment(frame, frame.locator('[data-pdf-page="2"]'), 44, 'Second page note');
   card = await commentCard(frame);
-  await list.getByRole('button', { name: /Second page note.*Page 2/ }).waitFor();
+  await list.getByRole('button', { name: /Page 2.*Second page note/ }).waitFor();
   await list.getByRole('button', { name: /First page note/ }).click();
   card = await commentCard(frame);
   await card.getByText('First page note', { exact: true }).waitFor();
   await frame.locator('.preview[data-current-page="1"]').waitFor();
   const first = list.getByRole('button', { name: /First page note/ });
   const last = list.getByRole('button', { name: /Second page note/ });
+  const firstSnippet = first.locator('.pdf-comment-snippet');
+  await firstSnippet.locator('mark').waitFor();
+  assert.match(await firstSnippet.locator('mark').textContent(), /^LEDG/);
+  assert.match(await firstSnippet.textContent(), /annual review/);
   const firstKey = await first.getAttribute('data-key');
   const lastKey = await last.getAttribute('data-key');
   const currentMarker = frame.locator('.annotation-marker[aria-current="true"]');
@@ -2189,6 +2341,12 @@ async function verifyDocumentComments(workbench) {
   const row = list.getByRole('button', { name: /Revised note/ });
   await row.waitFor();
   await poll(async () => /edited: \d{2}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}/.test(await row.innerText()), 'Last edit has a date and time');
+  const metadataLines = () => row.locator('.pdf-comment-meta').evaluate(meta => new Set([...meta.children].map(element => element.offsetTop)).size);
+  await tool.evaluate(native => native.setBounds({ width: 580 }));
+  await poll(async () => await metadataLines() === 1, 'Author and both dates fit in one line in a wide window');
+  await tool.evaluate(native => native.setBounds({ width: 265 }));
+  await poll(async () => await metadataLines() === 2, 'The dates wrap to a second line in a narrow window');
+  await tool.evaluate((native, initial) => native.setBounds(initial), bounds);
   assert.equal(await card.getByText(/^created:/).textContent(), created);
   await poll(async () => await row.getAttribute('aria-current') === 'true', 'The edited card stays current in the document list');
   await card.getByRole('button', { name: 'Delete comment' }).click();
@@ -2196,7 +2354,7 @@ async function verifyDocumentComments(workbench) {
   await frame.locator('.pdf-notice').getByRole('button', { name: 'Undo' }).click();
   await row.waitFor();
   await preview.press('Escape');
-  await frame.getByRole('button', { name: /Open comment.*Revised note/ }).click();
+  await frame.getByRole('button', { name: /Open comment.*Revised note/ }).press('Enter');
   await poll(async () => await row.getAttribute('aria-current') === 'true', 'Opening a page marker selects its document row');
   await tab(files[1]).click();
   const native = list.getByRole('button', { name: /Original sticky note.*Reviewer/ });
@@ -2211,8 +2369,21 @@ async function verifyDocumentComments(workbench) {
   await native.waitFor();
   await native.click();
   nativeCard = await commentCard(other);
-  await nativeCard.getByRole('button', { name: 'Delete comment' }).click();
-  await popup.getByText('No comments in this document.').waitFor();
+  const removeAll = popup.getByRole('button', { name: 'Удалить все комментарии' });
+  const confirmDeletion = popup.getByRole('dialog');
+  const deleteAll = async () => {
+    await removeAll.click();
+    await confirmDeletion.getByRole('button', { name: 'Удалить', exact: true }).click();
+    await poll(async () => {
+      assert.equal(await popup.locator('.pdf-comments-error').count(), 0, await popup.getByRole('status').textContent());
+      return popup.getByText('No comments in this document.').isVisible();
+    }, 'All comments disappear from the list');
+  };
+  await removeAll.click();
+  await confirmDeletion.getByRole('button', { name: 'Отмена' }).click();
+  await native.waitFor();
+  await deleteAll();
+  await poll(() => nativeCard.page().isClosed(), 'Deleting all comments closes the active card');
   assert.equal(await popup.title(), 'Comments in ' + basename(files[1]));
   await tab(files[0]).click();
   await row.waitFor();
@@ -2220,20 +2391,66 @@ async function verifyDocumentComments(workbench) {
   await tab(files[1]).hover();
   await tab(files[1]).locator('.tab-actions .action-label').click();
   await tab(files[1]).waitFor({ state: 'hidden' });
-  await app.evaluate(({ dialog }, path) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-  }, files[1]);
-  await workbench.keyboard.press('Control+o');
+  await reopenPdfInWorkbench(files[1]);
   await tab(files[1]).waitFor();
   const reopened = await pdfFrame(workbench, basename(files[1]));
   await waitForImage(reopened.locator('[data-pdf-page="1"]'));
   await popup.getByText('No comments in this document.').waitFor();
   assert.equal(await reopened.getByRole('button', { name: /^Open comment ·/ }).count(), 0);
   assert.deepEqual(await readFile(files[1]), originalBytes[1]);
+  await tab(files[0]).click();
+  await row.click();
+  card = await commentCard(frame);
+  await card.getByRole('textbox').last().fill('Reply inside resolved thread');
+  await card.getByRole('button', { name: 'Reply', exact: true }).click();
+  await card.getByText('Reply inside resolved thread', { exact: true }).waitFor();
+  await card.getByRole('button', { name: 'Resolve', exact: true }).click();
+  await row.waitFor({ state: 'hidden' });
+  const exportPath = join(run, 'comments.json');
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
+  }, exportPath);
+  await popup.getByRole('button', { name: 'Выгрузить комментарии в файл' }).click();
+  let exported;
+  await poll(async () => {
+    try { exported = JSON.parse(await readFile(exportPath, 'utf8')); return true; }
+    catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error; return false; }
+  }, 'The comments export is valid UTF-8 JSON');
+  const root = exported.comments.find(item => item.text === 'Revised note');
+  const reply = exported.comments.find(item => item.text === 'Reply inside resolved thread');
+  assert.equal(exported.document, basename(files[0]));
+  assert.equal(exported.comments.length, 3);
+  assert.ok(root.resolved && reply.resolved);
+  assert.equal(reply.threadId, root.id);
+  assert.deepEqual(reply.fragment, root.fragment);
+  assert.match(root.fragment.match, /^LEDG/);
+  assert.ok(Number.isFinite(Date.parse(root.editedAt)));
+  await deleteAll();
+  await preview.press('Control+Alt+Shift+m');
+  assert.equal(await frame.locator('.annotation-marker').count(), 0);
+  await frame.locator('.pdf-notice').getByRole('button', { name: 'Undo' }).click();
+  await row.waitFor();
+  await list.getByRole('button', { name: /Reply inside resolved thread/ }).waitFor();
+  await deleteAll();
+  const firstTab = tab(files[0]);
+  await firstTab.hover();
+  await firstTab.locator('.tab-actions .action-label').click();
+  await firstTab.waitFor({ state: 'hidden' });
+  await reopenPdfInWorkbench(files[0]);
+  await firstTab.waitFor();
+  const reloaded = await pdfFrame(workbench, basename(files[0]));
+  await waitForImage(reloaded.locator('[data-pdf-page="1"]'));
+  await reloaded.locator('.preview').press('Control+Alt+Shift+m');
+  await popup.getByText('No comments in this document.').waitFor();
+  assert.equal(await reloaded.locator('.annotation-marker').count(), 0);
+  await reloaded.locator('[style*="mix-blend-mode: multiply"] :is(svg, img)').first().waitFor();
+  assert.deepEqual(await readFile(files[0]), originalBytes[0]);
   await chooseMenubarAction(workbench, 'Annotations', 'All Document Comments');
   assert.equal(app.windows().length, 2);
-  await popup.getByRole('button', { name: 'Close comments' }).click();
+  await popup.getByRole('button', { name: 'Закрыть окно' }).click();
+  await poll(() => popup.isClosed(), 'The comments footer closes the window');
   console.log('Document comments follow the PDF, reveal both pages and reflect create, edit, delete and undo with dates.');
+  console.log('The comments footer exports anchored and resolved threads and deletes them with undo, retaining PDF highlights.');
 }
 
 async function verifySearchWindow(workbench, frame, tab) {

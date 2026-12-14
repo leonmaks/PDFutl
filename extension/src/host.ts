@@ -6,6 +6,7 @@ import { isPdfAnnotationActivity, isPdfAnnotationId, isPdfAnnotationUndo, isPdfF
 import { PdfHistory, samePdfFile } from './pdfHistory';
 import { registerPinnedFolders } from './pinnedFolders';
 import type { HostMessage, PdfViewCommand, ViewerMessage } from './protocol';
+import type { PdfDocumentCommentRow } from './pdfCommentsProtocol';
 
 const pendingHistoryWrites = new Set<Promise<void>>();
 
@@ -32,6 +33,7 @@ interface PdfDocumentView {
 class PdfViewer implements vscode.CustomReadonlyEditorProvider {
   private readonly panels = new Map<vscode.WebviewPanel, PdfDocumentView>();
   private readonly saving = new Set<vscode.WebviewPanel>();
+  private readonly exportingComments = new Set<vscode.WebviewPanel>();
   private pendingFragment?: { uri: vscode.Uri; fragment: PdfFragment };
   constructor(private readonly extensionUri: vscode.Uri, private readonly history: PdfHistory, private readonly state: vscode.Memento) {}
 
@@ -141,6 +143,32 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
     }
   }
 
+  private async exportComments(panel: vscode.WebviewPanel, uri: vscode.Uri, rows: readonly PdfDocumentCommentRow[]) {
+    if (this.exportingComments.has(panel) || !Array.isArray(rows) || !rows.length) return;
+    this.exportingComments.add(panel);
+    try {
+      const location = await this.history.saveLocation(uri);
+      const target = await vscode.window.showSaveDialog({
+        defaultUri: vscode.Uri.joinPath(location, '..', `${basename(location.path).replace(/\.pdf$/i, '')} (comments).json`),
+        filters: { JSON: ['json'] },
+        title: 'Выгрузить комментарии в файл',
+      });
+      if (!target) return;
+      if (!/\.json$/i.test(target.path) || samePdfFile(target, uri)) {
+        throw new Error('Укажите имя файла с расширением .json.');
+      }
+      const comments = rows.map(({ key, threadKey, page, text, author, createdAt, editedAt, resolved, snippet }) =>
+        ({ id: key, threadId: threadKey, page, text, author, createdAt, editedAt, resolved, fragment: snippet ?? null }));
+      const contents = JSON.stringify({ document: basename(uri.path), comments }, null, 2) + '\n';
+      await vscode.workspace.fs.writeFile(target, new TextEncoder().encode(contents));
+      vscode.window.setStatusBarMessage('Комментарии выгружены · ' + basename(target.path), 5000);
+    } catch (error) {
+      void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      this.exportingComments.delete(panel);
+    }
+  }
+
   private deliverFragment(): boolean {
     const request = this.pendingFragment;
     if (!request) return false;
@@ -174,6 +202,9 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
             break;
           case 'saveAnnotatedCopy':
             if (panel.active && panel.viewColumn) await this.saveAs(document.uri, panel.viewColumn);
+            break;
+          case 'exportComments':
+            if (panel.active && documentView.loaded) await this.exportComments(panel, document.uri, message.rows);
             break;
           case 'requestReadingHint':
             if (panel.active && !this.state.get('readingHintSeen') && vscode.workspace.getConfiguration('pdfutl').get('showReadingShortcut', true)) {
@@ -235,9 +266,13 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
                 const edit = message.commentEdit && { ...message.commentEdit, editor: this.history.user };
                 const commentEdit = isSavedPdfCommentEdit(edit) ? edit : undefined;
                 const threadEntry = isSavedThreadEntry(message.threadEntry) ? message.threadEntry : undefined;
-                if (!isPdfAnnotationActivity(activity) || (!highlights && !commentEdit && !threadEntry)) throw new Error('Invalid annotation change.');
+                const batch = message.commentBatch;
+                const edits = batch?.edits.map(item => ({ ...item, editor: this.history.user }));
+                const commentBatch = activity.kind === 'commentsDeleted' && edits?.every(isSavedPdfCommentEdit) &&
+                  batch?.entries.every(isSavedThreadEntry) ? { edits, entries: batch.entries } : undefined;
+                if (!isPdfAnnotationActivity(activity) || (!highlights && !commentEdit && !threadEntry && !commentBatch)) throw new Error('Invalid annotation change.');
                 await trackHistoryWrite(this.history.recordAnnotation(document.uri, revision, id, activity, highlights, commentEdit,
-                  message.updatesHighlight === true ? true : undefined, threadEntry));
+                  message.updatesHighlight === true ? true : undefined, threadEntry, commentBatch));
               }
             } catch (error) {
               console.error('PDF annotation save:', error);
@@ -245,10 +280,11 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
               break;
             }
             const deleted = message.activity.kind === 'commentDeleted';
-            const showStorageHint = !deleted && message.activity.kind !== 'undo' && !this.state.get('annotationHintSeen') &&
+            const deletedCount = message.activity.kind === 'commentsDeleted' ? message.activity.count : undefined;
+            const showStorageHint = !deleted && !deletedCount && message.activity.kind !== 'undo' && !this.state.get('annotationHintSeen') &&
               vscode.workspace.getConfiguration('pdfutl').get('showAnnotationStorageHint', true);
             if (showStorageHint) void this.state.update('annotationHintSeen', true);
-            await post({ type: 'annotationSaveResult', id: message.id, deleted, showStorageHint });
+            await post({ type: 'annotationSaveResult', id: message.id, deleted, deletedCount, showStorageHint });
             break;
           }
           case 'readingPosition':
@@ -278,6 +314,7 @@ class PdfViewer implements vscode.CustomReadonlyEditorProvider {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}' 'wasm-unsafe-eval'; worker-src blob:; style-src ${webview.cspSource} 'unsafe-inline'; img-src ${webview.cspSource} blob: data:; connect-src ${webview.cspSource};">
+  <style>html { background: var(--vscode-editor-background, #242424); }</style>
   <link rel="stylesheet" href="${asset('viewer.css')}">
   <title>PDF Viewer</title>
 </head>

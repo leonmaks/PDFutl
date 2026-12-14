@@ -1,4 +1,4 @@
-import { createPdfToolForm } from './pdfToolForm.js';
+import { createPdfToolForm, setPdfSnippet } from './pdfToolForm.js';
 import type { PdfSearchEdit, PdfSearchRequest, PdfSearchState } from './pdfSearchProtocol.js';
 
 export function createPdfSearchForm(container: HTMLElement, send: (message: PdfSearchRequest) => void, close: () => void) {
@@ -134,13 +134,7 @@ export function createPdfSearchForm(container: HTMLElement, send: (message: PdfS
       row.className = 'pdf-find-result';
       row.dataset.index = String(index);
       const text = document.createElement('span');
-      if (snippet) {
-        const mark = document.createElement('mark');
-        mark.textContent = snippet.match;
-        text.append(snippet.before, mark, snippet.after);
-      } else {
-        text.textContent = `Match ${index + 1}`;
-      }
+      setPdfSnippet(text, snippet, `Match ${index + 1}`);
       row.append(text);
       if (page !== undefined) {
         const label = document.createElement('span');

@@ -5,6 +5,7 @@ import { useSearch, useSearchHits, useSearchState, type SearchHit } from '@embed
 import { useSelection } from '@embedpdf/react/selection';
 import { useStageState } from '@embedpdf/react/stage';
 import type { PdfStatusState } from './pdfStatusProtocol';
+import type { RevealTarget } from './pdfReveal';
 
 import type { PdfSearchDraft, PdfSearchMessage, PdfSearchRequest, PdfSearchStep } from './pdfSearchProtocol';
 
@@ -12,9 +13,10 @@ type SearchRun = { running: boolean; revealed: boolean; moves: PdfSearchStep[] }
 
 export type PdfSearchHandle = { open(): void; move(direction: 1 | -1): void; toggleComments(): void };
 
-export function PdfSearch({ ref, children, fullscreen, pageComments, onToggleComments,
+export function PdfSearch({ ref, children, fullscreen, pageComments, onToggleComments, revealTarget,
   postSearch, postStatus }: {
   ref: Ref<PdfSearchHandle>; children: ReactNode; fullscreen: boolean;
+  revealTarget: RevealTarget;
   pageComments?: ReactNode; onToggleComments: () => void;
   postSearch: (message: PdfSearchMessage) => void;
   postStatus: (message: PdfStatusState) => void;
@@ -37,6 +39,10 @@ export function PdfSearch({ ref, children, fullscreen, pageComments, onToggleCom
   const [hasText, setHasText] = useState<boolean>();
 
   const goToResult = useCallback((hit: SearchHit, index: number) => {
+    if (hit.bounds && revealTarget(hit.page, hit.bounds)) {
+      if (search.goToHit(index, { align: { x: 'keep', y: 'keep' } })) navigation.current.revealed = true;
+      return;
+    }
     const bounds = hit.bounds && stage.pageRectToViewport(hit.page, hit.bounds);
     const { width, height } = stage.getViewportSize();
     // Omitted axes use the stage's nearest alignment instead of the search plugin's default arrival point.
@@ -45,7 +51,7 @@ export function PdfSearch({ ref, children, fullscreen, pageComments, onToggleCom
       y: bounds.y >= 0 && bounds.y + bounds.height <= height ? 'keep' : undefined,
     } } as const : undefined;
     if (search.goToHit(index, reveal)) navigation.current.revealed = true;
-  }, [search, stage]);
+  }, [search, stage, revealTarget]);
 
   const drainMoves = useCallback(() => {
     const run = navigation.current;

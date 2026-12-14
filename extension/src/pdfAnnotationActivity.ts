@@ -8,6 +8,7 @@ export interface PdfFragment {
 
 export type PdfAnnotationActivity = { readonly fragment: PdfFragment } & (
   | { readonly kind: 'comment' | 'commentEdited' | 'commentDeleted' | 'commentReply' | 'commentResolved' | 'commentReopened'; readonly comment: string }
+  | { readonly kind: 'commentsDeleted'; readonly count: number }
   | { readonly kind: 'highlight' }
 );
 
@@ -69,6 +70,11 @@ export interface SavedPdfCommentEdit {
   readonly editor: string;
 }
 
+export interface SavedCommentBatch {
+  readonly edits: readonly SavedPdfCommentEdit[];
+  readonly entries: readonly SavedThreadEntry[];
+}
+
 export interface PdfReadingPosition {
   readonly pageIndex: number;
   readonly zoomPercent: number;
@@ -89,6 +95,7 @@ export function isPdfAnnotationActivity(value: unknown): value is PdfAnnotationA
   if (!value || typeof value !== 'object') return false;
   const activity = value as Partial<PdfAnnotationActivity>;
   return isPdfFragment(activity.fragment) && (activity.kind === 'highlight' ||
+    (activity.kind === 'commentsDeleted' && Number.isSafeInteger(activity.count) && activity.count! > 0) ||
     ((activity.kind === 'comment' || activity.kind === 'commentEdited' || activity.kind === 'commentDeleted' ||
       activity.kind === 'commentReply' || activity.kind === 'commentResolved' || activity.kind === 'commentReopened') &&
       typeof activity.comment === 'string' && activity.comment.trim().length > 0));

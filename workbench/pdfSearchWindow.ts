@@ -2,7 +2,7 @@ import { BroadcastDataChannel } from '../../../../base/browser/broadcast.js';
 import { getZoomFactor } from '../../../../base/browser/browser.js';
 import { disposableWindowInterval, getActiveWindow } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, raceTimeout } from '../../../../base/common/async.js';
 import { Color } from '../../../../base/common/color.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
@@ -36,6 +36,7 @@ interface Tool<R extends ToolRequest, S> {
 	open: string;
 	ready: string;
 	readState(message: ToolMessage): S | undefined;
+	readyToShow?(state: S): boolean;
 	disconnect: R;
 	connection(request: R, previous: R | undefined): R | undefined;
 	form(container: HTMLElement, send: (message: R) => void, close: () => void, fit: (height: number) => void): ToolForm<S, R>;
@@ -59,6 +60,7 @@ const searchTool: Tool<PdfSearchRequest, PdfSearchState> = {
 const commentsTool: Tool<PdfCommentsRequest, PdfCommentsState> = {
 	name: 'comments', open: 'pdfutl.openComments', ready: 'pdfutl.commentsReady',
 	readState: m => m.type === 'pdfutl.commentsState' ? m.state : undefined,
+	readyToShow: state => !state.rows.length || state.exportReady,
 	disconnect: { type: 'pdfutl.commentsSync', active: false },
 	connection: (request, previous) => request.type === 'pdfutl.commentsSync' ? (request.active ? request : undefined) : previous,
 	form(container, send, close) {
@@ -97,7 +99,7 @@ class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
 	private wanted?: DocumentTarget;
 	private bound?: DocumentTarget;
 	private opening?: Promise<void>;
-	private current?: { auxiliary: IAuxiliaryWindow; form: ToolForm<S, R> };
+	private current?: { auxiliary: IAuxiliaryWindow; form: ToolForm<S, R>; initialState: DeferredPromise<void>; presented: boolean };
 	private bounds?: IAuxiliaryWindowOpenOptions['bounds'];
 
 	constructor(
@@ -150,7 +152,18 @@ class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
 		this.listener.value = input.webview.onMessage(({ message }: { message: ToolMessage }) => {
 			const target = this.localTarget();
 			if (!message) return;
-			if (message.type === this.tool.open) {
+			if (message.type === 'pdfutl.revealTarget') {
+				// One listener handles navigation from either tool, including F3
+				// when there is no search window in this workbench.
+				if (this.tool.name !== 'search') return;
+				const { viewport, fragment, travel, comment, id } = message;
+				const container = input.webview.container;
+				const frame = (container.querySelector('iframe.webview') ?? container).getBoundingClientRect();
+				const view = { ...viewport, x: viewport.x + frame.x, y: viewport.y + frame.y };
+				void this.nativeHost.revealPdfTarget(target.owner, view, fragment, travel, comment).then(offset => {
+					if (input === this.activeInput) void input.webview.postMessage({ type: 'pdfutl.targetScroll', id, ...offset });
+				}).catch(onUnexpectedError);
+			} else if (message.type === this.tool.open) {
 				void this.open(target, message.type === 'pdfutl.openThread' && message.fromList).catch(onUnexpectedError);
 			} else if (message.type === this.tool.ready) {
 				if (this.connection) void input.webview.postMessage(this.connection);
@@ -177,19 +190,18 @@ class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
 				}
 				break;
 			case 'state':
-				if (sameTarget(event.target, this.bound)) this.current?.form.update(event.state);
+				if (this.current && sameTarget(event.target, this.bound)) {
+					const current = this.current;
+					current.form.update(event.state);
+					if (!current.initialState.isSettled && (this.tool.readyToShow?.(event.state) ?? true)) {
+						void current.initialState.complete();
+					}
+				}
 				break;
 			case 'request':
 				if (!sameTarget(event.target, this.localTarget()) || !this.activeInput) break;
 				this.connection = this.tool.connection(event.request, this.connection);
 				void this.activeInput.webview.postMessage(event.request);
-				if (['pdfutl.commentSelect', 'pdfutl.searchSelect', 'pdfutl.searchMove'].includes(event.request.type)) {
-					const group = this.activeInput.webview.container.ownerDocument.querySelector('.editor-group-container.active');
-					const tab = group?.querySelector<HTMLElement>('.tab.active');
-					if (tab && !tab.ownerDocument.defaultView?.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-						tab.animate([{ boxShadow: 'inset 0 -2px #38a8dd' }, { boxShadow: 'inset 0 -2px var(--vscode-tab-activeBorder)' }], 600);
-					}
-				}
 				break;
 		}
 	}
@@ -207,8 +219,9 @@ class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
 		const previous = this.bound;
 		this.send(previous, this.tool.disconnect);
 		this.bound = target;
-		if (previous?.owner !== target.owner) {
-			void this.nativeHost.setPdfToolOwner(this.current.auxiliary.window.vscodeWindowId, target.owner).catch(onUnexpectedError);
+		if (!target.pdf && !this.current.initialState.isSettled) void this.current.initialState.complete();
+		if (this.current.presented && previous?.owner !== target.owner) {
+			void this.nativeHost.setPdfToolOwner(this.current.auxiliary.window.vscodeWindowId, target.owner, this.tool.name === 'thread').catch(onUnexpectedError);
 		}
 		this.send(target, this.current.form.connect(target.pdf, Boolean(previous)));
 	}
@@ -251,6 +264,7 @@ class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
 		const auxiliary = await this.auxiliaryWindows.open({
 			bounds: this.bounds ?? { width: this.tool.name === 'thread' ? 350 : 480, height: this.tool.name === 'thread' ? 220 : 420 },
 			compact: true,
+			pdfTool: true,
 			frameless: true,
 			alwaysOnTop: false,
 			disableFullscreen: true,
@@ -269,8 +283,22 @@ class PdfDocumentWindow<R extends ToolRequest, S> extends Disposable {
 				this.bound = this.wanted = this.current = undefined;
 				void closed.complete();
 			});
-			this.current = { auxiliary, form };
+			const initialState = new DeferredPromise<void>();
+			this.current = { auxiliary, form, initialState, presented: false };
 			if (this.wanted) this.bind(this.wanted);
+
+			// Load the form and its data concurrently. A slow PDF must not block
+			// access to the window while its text layer is still being extracted.
+			const win = auxiliary.window;
+			const painted = Promise.all([auxiliary.whenStylesHaveLoaded, raceTimeout(initialState.p, 250)])
+				.then(() => new Promise<void>(resolve => {
+					if (win.closed) return resolve();
+					win.requestAnimationFrame(() => win.requestAnimationFrame(() => resolve()));
+				}));
+			await Promise.race([closed.p, painted]);
+			if (this.current?.auxiliary !== auxiliary || !this.bound || win.closed) return;
+			this.current.presented = true;
+			await this.nativeHost.setPdfToolOwner(win.vscodeWindowId, this.bound.owner, this.tool.name === 'thread');
 		} catch (error) {
 			auxiliary.window.close();
 			throw error;

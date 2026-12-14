@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { localEngine } from '@embedpdf/engine';
+import { deletedAnnotationsOf } from '@embedpdf/engine-core/runtime';
 import { StageToken, ZoomMode, type StageViewState } from '@embedpdf/plugin-stage/contract/host';
 import { DocumentGate, Viewer, useCapability, useDocumentId, useDocuments, usePageList, type InitialDocument } from '@embedpdf/react/runtime';
 import { Scrollbar, Stage, stagePlugin, useStage } from '@embedpdf/react/stage';
@@ -17,9 +18,12 @@ import type { HostMessage, ViewerMessage } from './protocol';
 import type { PdfSearchMessage } from './pdfSearchProtocol';
 import { clampPdfZoom, type PdfStatusState } from './pdfStatusProtocol';
 import { PdfSearch, type PdfSearchHandle } from './pdfSearch';
+import { usePdfReveal } from './pdfReveal';
 import { usePdfThreadWindow } from './pdfThreadWindow';
-import { documentCommentRows, PageComments, PdfAnnotationOverlay, usePdfAnnotations } from './pdfAnnotations';
-import { commentPlacementPlugin, PageCommentMarkers } from './pdfCommentMarkers';
+import { documentCommentRows, hasComment, PageComments, PdfAnnotationOverlay, usePdfAnnotations } from './pdfAnnotations';
+import { PageCommentMarkers } from './pdfCommentMarkers';
+import { commentContext, commentContextPlugin, commentSnippet } from './pdfCommentContext';
+import type { PdfTextSnippet } from './pdfSearchProtocol';
 import './viewer.css';
 
 type SavedPdfView = Pick<StageViewState, 'pageIndex' | 'anchor' | 'zoom'> & { version: 1; user?: string };
@@ -39,7 +43,7 @@ const plugins = [
   searchPlugin({ reveal: { behavior: 'instant' } }),
   annotationPlugin(),
   historyPlugin(),
-  commentPlacementPlugin,
+  commentContextPlugin,
   outlinePlugin(),
 ];
 
@@ -81,18 +85,26 @@ async function restoreOtherEditors(
 
   let bytes = source;
   const restored = new Set<SavedPdfCommentEdit>();
+  const removed = new Set<string>();
   for (const [editor, group] of byEditor) {
     // Reapply edits of PDF-native notes as their recorded editor, in a local working copy.
     try {
       const document = await engine.open({ kind: 'bytes', bytes: bytes.slice(0) },
         { identity: { userId: editor, displayName: editor } });
       try {
+        const deleted = new Set<string>();
         for (const edit of group) {
+          const key = annotationKey(edit.ref);
+          if (removed.has(key) || deleted.has(key)) continue;
           const annotations = document.page(edit.ref.page).annotations;
-          if (edit.removed) await annotations.delete(edit.ref);
+          if (edit.removed) {
+            const result = await annotations.delete(edit.ref);
+            for (const ref of deletedAnnotationsOf(result)) deleted.add(annotationKey(ref));
+          }
           else await annotations.update(edit.ref, { contents: edit.contents });
         }
         bytes = Uint8Array.from(await document.download({ mode: 'incremental' })).buffer;
+        for (const key of deleted) removed.add(key);
         for (const edit of group) restored.add(edit);
       } finally {
         await document.close();
@@ -266,24 +278,70 @@ function PdfDocument({ name, user, nativeThreads, threadEntries, highlights, com
   const pendingAnnotation = useRef<{ id: string; resolve: () => void; reject: (reason: Error) => void } | undefined>(undefined);
   const pages = usePageList();
   const stage = useStage();
-  const annotations = usePdfAnnotations(user, highlights, commentEdits, unrestored, threadEntries, message => new Promise<void>((resolve, reject) => {
+  const revealTarget = usePdfReveal(nativeThreads, bridge.postMessage);
+  const annotations = usePdfAnnotations(user, highlights, commentEdits, unrestored, threadEntries, revealTarget, message => new Promise<void>((resolve, reject) => {
     pendingAnnotation.current = { id: message.id, resolve, reject };
     bridge.postMessage(message);
   }));
   const [commentsSubscription, setCommentsSubscription] = useState<{ active: boolean }>();
-  const { threads, datesFor, restoring, open: openComment, clearCard } = annotations;
+  const { threads, allThreads, showResolved, datesFor, restoring, busy, open: openComment, clearCard } = annotations;
+  const context = useCapability(commentContext);
+  const [commentError, setCommentError] = useState('');
+  const [commentSnippets, setCommentSnippets] = useState<{ source: typeof allThreads; snippets: Map<string, PdfTextSnippet> }>();
+  const commentsActive = !!commentsSubscription?.active;
+  useEffect(() => {
+    if (!commentsActive || restoring) return;
+    let active = true;
+    const commented = allThreads.filter(hasComment);
+    const snippets = new Map<string, PdfTextSnippet>();
+    async function readSnippets() {
+      const byPage = Map.groupBy(commented, ({ root }) => root.page.objectNumber);
+      const pages = Array.from(byPage.values());
+      for (let offset = 0; active && offset < pages.length; offset += 4) {
+        await Promise.all(pages.slice(offset, offset + 4).map(async group => {
+          if (!group.some(({ root }) => 'quadPoints' in root && root.quadPoints?.length)) return;
+          await context.readPage(group[0].root.page).then(page => {
+            if (!page || !active) return;
+            for (const { root } of group) {
+              const snippet = commentSnippet(root, page);
+              if (snippet) snippets.set(annotationKey(root.ref), snippet);
+            }
+          }).catch(() => { /* Keep the comment visible if its text layer is unavailable. */ });
+        }));
+      }
+      if (active) setCommentSnippets({ source: allThreads, snippets });
+    }
+    void readSnippets();
+    return () => { active = false; };
+  }, [allThreads, commentsActive, context, restoring]);
   const cardOpen = Boolean(annotations.card);
   const activeKey = annotations.card && 'ref' in annotations.card ? annotationKey(annotations.card.ref) : undefined;
   usePdfThreadWindow(annotations, nativeThreads, bridge.postMessage);
+  const exportReady = commentSnippets?.source === allThreads;
+  const rows = useMemo(() => documentCommentRows(allThreads, datesFor).map(row => ({
+    ...row, snippet: exportReady ? commentSnippets.snippets.get(row.threadKey) : undefined,
+  })), [allThreads, datesFor, exportReady, commentSnippets]);
   useEffect(() => {
-    if (commentsSubscription?.active && !restoring) {
-      bridge.postMessage({ type: 'pdfutl.commentsState', state: { rows: documentCommentRows(threads, datesFor), cardOpen, activeKey } });
+    if (commentsActive && !restoring) {
+      bridge.postMessage({ type: 'pdfutl.commentsState', state: {
+        rows: showResolved ? rows : rows.filter(row => !row.resolved), total: rows.length, busy, exportReady,
+        error: commentError, cardOpen, activeKey,
+      } });
     }
-  }, [commentsSubscription, threads, datesFor, restoring, cardOpen, activeKey]);
+  }, [commentsSubscription, commentsActive, restoring, showResolved, rows, busy, exportReady, commentError, cardOpen, activeKey]);
   useLayoutEffect(() => {
     function select(event: MessageEvent<HostMessage>) {
       const message = event.data;
       if (message?.type === 'pdfutl.dismissComment') { clearCard(); return; }
+      if (message?.type === 'pdfutl.deleteAllComments' && commentsActive) {
+        setCommentError('');
+        void annotations.deleteAllComments().catch(error => setCommentError(messageOf(error)));
+        return;
+      }
+      if (message?.type === 'pdfutl.exportComments' && commentsActive && exportReady && !busy) {
+        bridge.postMessage({ type: 'exportComments', rows });
+        return;
+      }
       if (message?.type !== 'pdfutl.commentSelect') return;
       for (const thread of threads) {
         const item = [thread.root, ...thread.replies].find(item => annotationKey(item.ref) === message.key);
@@ -292,7 +350,7 @@ function PdfDocument({ name, user, nativeThreads, threadEntries, highlights, com
     }
     window.addEventListener('message', select);
     return () => window.removeEventListener('message', select);
-  }, [threads, openComment, clearCard]);
+  });
 
   const toggleComments = useCallback(() => setCommentsOpen(value => !value), []);
   const closeComments = useCallback(() => setCommentsOpen(false), []);
@@ -312,6 +370,7 @@ function PdfDocument({ name, user, nativeThreads, threadEntries, highlights, com
           return;
         case 'pdfutl.commentsSync':
           setCommentsSubscription({ active: event.data.active });
+          setCommentError('');
           return;
         case 'focusFind':
           window.focus();
@@ -334,7 +393,8 @@ function PdfDocument({ name, user, nativeThreads, threadEntries, highlights, com
           if (event.data.error) request.reject(new Error(event.data.error));
           else {
             const result = event.data;
-            setHint(result.deleted ? { text: 'Comment deleted', undoId: result.id } : result.showStorageHint ?
+            setHint(result.deletedCount ? { text: `Comments deleted (${result.deletedCount})`, undoId: result.id } :
+              result.deleted ? { text: 'Comment deleted', undoId: result.id } : result.showStorageHint ?
               { text: 'Annotation saved to profile', export: true } : undefined);
             request.resolve();
           }
@@ -473,7 +533,7 @@ function PdfDocument({ name, user, nativeThreads, threadEntries, highlights, com
     <div className="reading-area">
       <SelectionClipboard />
       <PdfViewPersistence user={user} />
-      <PdfSearch ref={search} fullscreen={fullscreen}
+      <PdfSearch ref={search} fullscreen={fullscreen} revealTarget={revealTarget}
         onToggleComments={toggleComments} postSearch={postSearch} postStatus={postStatus}
         pageComments={commentsOpen ? <PageComments annotations={annotations} close={closeComments} /> : undefined}>
         <Stage className="stage" overlay={<>

@@ -1,22 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createCapabilityToken, definePlugin, type PageRef } from '@embedpdf/core';
 import { StageToken } from '@embedpdf/plugin-stage/contract/host';
 import { useCapability, usePage } from '@embedpdf/react/runtime';
 import { annotationKey } from '@embedpdf/react/annotation';
 import { authorOf, CommentIcon, hasComment, isResolved, type CommentThread, type PdfAnnotations } from './pdfAnnotations';
+import { commentContext } from './pdfCommentContext';
 
 type Box = { x: number; y: number; width: number; height: number };
-const textBoxes = createCapabilityToken<{ read(page: PageRef): Promise<readonly Box[]> }>('pdfutl.commentTextBoxes');
-export const commentPlacementPlugin = definePlugin({
-  id: 'pdfutl-comment-placement', scope: 'document', token: textBoxes,
-  create: context => ({ api: {
-    async read(page: PageRef) {
-      if (!context.allows('doc.text.select')) return [];
-      const layout = await context.doc.page(page).text.layout();
-      return layout.runs.map(run => run.rect);
-    },
-  } }),
-});
 
 function overlaps(a: Box, b: Box) {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
@@ -79,7 +68,7 @@ function messageOfThread(thread: CommentThread) {
 
 export function PageCommentMarkers({ threads, annotations }: { threads: CommentThread[]; annotations: PdfAnnotations }) {
   const page = usePage();
-  const geometry = useCapability(textBoxes);
+  const geometry = useCapability(commentContext);
   const stage = useCapability(StageToken);
   const number = page.ref.objectNumber;
   const items = useMemo(() => threads.filter(t => t.root.page.objectNumber === number && hasComment(t)), [threads, number]);
@@ -88,7 +77,9 @@ export function PageCommentMarkers({ threads, annotations }: { threads: CommentT
   useEffect(() => {
     if (!needed) return;
     let live = true;
-    geometry.read({ kind: 'objectNumber', objectNumber: number }).then(r => { if (live) setLines(r); }, () => { if (live) setLines([]); });
+    geometry.readLayout({ kind: 'objectNumber', objectNumber: number }).then(layout => {
+      if (live) setLines(layout?.runs.map(run => run.rect) ?? []);
+    }, () => { if (live) setLines([]); });
     return () => { live = false; };
   }, [number, geometry, needed]);
   const { viewScale, contentWidth, contentHeight } = page.transform;

@@ -7,9 +7,15 @@ export interface PdfSearchDraft {
 
 export type PdfSearchStep = 'enter' | -1 | 1;
 
+export interface PdfTextSnippet {
+  readonly before: string;
+  readonly match: string;
+  readonly after: string;
+}
+
 export interface PdfSearchMatch {
   readonly page?: number;
-  readonly snippet?: { readonly before: string; readonly match: string; readonly after: string };
+  readonly snippet?: PdfTextSnippet;
 }
 
 export interface PdfSearchState {
@@ -22,6 +28,12 @@ export interface PdfSearchState {
 
 export type PdfSearchEdit = Pick<PdfSearchState, 'draft' | 'revision'>;
 
+type Box = { x: number; y: number; width: number; height: number };
+export type PdfRevealTarget = {
+  type: 'pdfutl.revealTarget'; id: number; comment: boolean;
+  viewport: Box; fragment: Box; travel: Box;
+};
+
 export type PdfSearchRequest =
   | { type: 'pdfutl.searchSync'; active: boolean; edit?: PdfSearchEdit }
   | ({ type: 'pdfutl.searchEdit' } & PdfSearchEdit)
@@ -29,6 +41,7 @@ export type PdfSearchRequest =
   | { type: 'pdfutl.searchSelect'; index: number; revision: number };
 
 export type PdfSearchMessage =
+  | PdfRevealTarget
   | { type: 'pdfutl.openSearch' }
   | { type: 'pdfutl.searchReady' }
   | { type: 'pdfutl.searchState'; state: PdfSearchState };

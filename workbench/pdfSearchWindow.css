@@ -1,7 +1,17 @@
+/* These workbench effects ignore the reduced-motion setting upstream. */
+.monaco-workbench.monaco-reduce-motion .monaco-hover.fade-in,
+.monaco-workbench.monaco-reduce-motion .monaco-findInput:is(.highlight-0, .highlight-1) .controls {
+	animation: none;
+}
+
+.monaco-workbench.monaco-reduce-motion #monaco-pane-drop-overlay > .pane-overlay-indicator {
+	transition: none;
+}
+
 .monaco-workbench:has(> .pdf-search-window) {
 	box-sizing: border-box;
 	overflow: hidden;
-	background: var(--vscode-editor-background, Canvas);
+	background: var(--vscode-editor-background, #242424);
 	border: 1px solid var(--vscode-editorWidget-border, #454545);
 }
 
@@ -10,7 +20,7 @@
 	flex-direction: column;
 	width: 100%;
 	height: 100%;
-	background: var(--vscode-editor-background, Canvas);
+	background: var(--vscode-editor-background, #242424);
 	color: var(--vscode-foreground, CanvasText);
 }
 
@@ -220,13 +230,59 @@
 	.pdf-find-actions { flex-wrap: wrap; }
 }
 
-.pdf-comment-result .pdf-comment-body, .pdf-comment-result .pdf-comment-dates { grid-column: 1 / -1; }
-.pdf-comment-body { white-space: pre-wrap; }
-.pdf-comment-dates { color: var(--vscode-descriptionForeground); }
-
+.pdf-comments-body { padding: 6px 8px; overflow: hidden; }
+.pdf-comment-results { flex: 1; margin: 0; }
+.pdf-search-window button.pdf-comment-result { row-gap: 2px; }
+.pdf-comment-summary, .pdf-comment-meta { grid-column: 1 / -1; }
 .pdf-comment-summary { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.pdf-comment-author, .pdf-comment-dates { grid-column: 1 / -1; color: var(--vscode-descriptionForeground); }
-.pdf-comment-result[aria-current="true"] :is(.pdf-comment-author,.pdf-comment-dates) { color: inherit; }
+.pdf-comment-snippet, .pdf-comment-meta { font-size: smaller; }
+.pdf-comment-meta {
+	display: flex;
+	flex-wrap: wrap;
+	column-gap: 8px;
+	color: var(--vscode-descriptionForeground);
+}
+.pdf-comment-meta > span { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.pdf-comment-snippet[data-source=''] { color: var(--vscode-descriptionForeground); }
+.pdf-comment-result[aria-current='true'] :is(.pdf-comment-meta, .pdf-comment-snippet) { color: inherit; }
+.pdf-comment-snippet mark {
+	background: transparent;
+	color: #e5a56a;
+	text-decoration: underline color-mix(in srgb, currentColor 55%, transparent);
+	text-underline-offset: 0.15em;
+}
+:is(.monaco-workbench.vs, .monaco-workbench.hc-light) .pdf-comment-snippet mark { color: #8c4714; }
+.pdf-comment-result[aria-current='true'] .pdf-comment-snippet mark { color: #ffd09d; }
+.monaco-workbench.vs .pdf-comment-result[aria-current='true'] .pdf-comment-snippet mark { color: #ffe3c3; }
+.monaco-workbench.hc-light .pdf-comment-result[aria-current='true'] .pdf-comment-snippet mark { color: #8c4714; }
+
+.pdf-comments-footer {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	align-items: center;
+	justify-items: center;
+	gap: 4px;
+	flex: none;
+	padding: 4px 8px;
+	border-top: 1px solid var(--vscode-editorWidget-border);
+}
+.pdf-comments-footer > button { max-width: 100%; overflow-wrap: anywhere; }
+.pdf-comments-footer > :first-child { justify-self: start; }
+.pdf-comments-footer > :last-child { justify-self: end; }
+.pdf-search-window .pdf-comments-danger { color: var(--vscode-errorForeground, #f48771); border-color: currentColor; }
+.pdf-search-window .pdf-comments-danger:hover:enabled { background: var(--vscode-inputValidation-errorBackground, #5a1d1d); }
+.pdf-comments-body .pdf-comments-error { color: var(--vscode-errorForeground, #f48771); }
+.pdf-comments-confirm {
+	max-width: min(320px, 85%);
+	padding: 8px;
+	border: 1px solid var(--vscode-editorWidget-border, #454545);
+	border-radius: 4px;
+	background: var(--vscode-editorWidget-background, Canvas);
+	color: var(--vscode-editorWidget-foreground, CanvasText);
+}
+.pdf-comments-confirm p { margin: 0 0 8px; }
+.pdf-comments-confirm::backdrop { background: #0008; }
+.pdf-comments-confirm-actions { display: flex; justify-content: flex-end; gap: 4px; }
 .pdf-find-options-toggle { display: inline-flex; position: relative; align-items: center; justify-content: center; }
 .pdf-find-options-toggle::before { content: ''; width: 14px; height: 12px; background:
   linear-gradient(currentColor,currentColor) center 3px/100% 1px,
