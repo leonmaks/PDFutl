@@ -13,8 +13,16 @@ export function createPdfCommentsForm(container: HTMLElement, send: (message: Pd
   const footer = element('footer', 'pdf-comments-footer');
   const remove = button('pdf-comments-danger', 'Удалить все комментарии', 'Удалить все комментарии');
   const exportComments = button('', 'Выгрузить комментарии в файл', 'Выгрузить комментарии в файл');
+  const contextLabel = element('label', 'pdf-comments-context');
+  const showContext = element('input');
+  showContext.type = 'checkbox';
+  showContext.checked = true;
+  contextLabel.append(showContext, 'Показывать расширенный фрагмент');
+  showContext.addEventListener('change', () => {
+    list.toggleAttribute('data-hide-context', !showContext.checked);
+  });
   const closeWindow = button('', 'Закрыть окно', 'Закрыть окно');
-  footer.append(remove, exportComments, closeWindow);
+  footer.append(remove, exportComments, contextLabel, closeWindow);
   const confirmation = element('dialog', 'pdf-comments-confirm');
   const confirmText = element('p');
   confirmText.id = 'pdf-comments-confirm-text';

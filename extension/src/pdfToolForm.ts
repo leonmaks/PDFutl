@@ -7,7 +7,12 @@ export function setPdfSnippet(element: HTMLElement, snippet: PdfTextSnippet | un
   }
   const mark = globalThis.document.createElement('mark');
   mark.textContent = snippet.match;
-  element.replaceChildren(snippet.before, mark, snippet.after);
+  const before = globalThis.document.createElement('span');
+  const after = globalThis.document.createElement('span');
+  before.className = after.className = 'pdf-snippet-context';
+  before.textContent = snippet.before;
+  after.textContent = snippet.after;
+  element.replaceChildren(before, mark, after);
 }
 
 export function createPdfToolForm(container: HTMLElement, prefix: string, tool: string, close: () => void) {

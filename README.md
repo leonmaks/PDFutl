@@ -1,6 +1,6 @@
 # PDFutl
 
-PDF-просмотрщик на Code-OSS, EmbedPDF 3.6.0 и локальном PDFium WebAssembly. Исполняемая среда — Electron 45.7.0. [Code-OSS](https://github.com/microsoft/vscode) · [EmbedPDF](https://github.com/embedpdf/embed-pdf-viewer) · [Electron 45.7.0](https://github.com/electron/electron/releases/tag/v45.7.0)
+PDF-просмотрщик на Code-OSS, EmbedPDF 3.7.0 и локальном PDFium WebAssembly. Исполняемая среда — Electron 45.7.0. [Code-OSS](https://github.com/microsoft/vscode) · [EmbedPDF](https://github.com/embedpdf/embed-pdf-viewer) · [Electron 45.7.0](https://github.com/electron/electron/releases/tag/v45.7.0)
 
 ## Portable-версия
 

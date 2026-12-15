@@ -232,6 +232,7 @@
 
 .pdf-comments-body { padding: 6px 8px; overflow: hidden; }
 .pdf-comment-results { flex: 1; margin: 0; }
+.pdf-comment-results[data-hide-context] .pdf-snippet-context { display: none; }
 .pdf-search-window button.pdf-comment-result { row-gap: 2px; }
 .pdf-comment-summary, .pdf-comment-meta { grid-column: 1 / -1; }
 .pdf-comment-summary { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -248,8 +249,6 @@
 .pdf-comment-snippet mark {
 	background: transparent;
 	color: #e5a56a;
-	text-decoration: underline color-mix(in srgb, currentColor 55%, transparent);
-	text-underline-offset: 0.15em;
 }
 :is(.monaco-workbench.vs, .monaco-workbench.hc-light) .pdf-comment-snippet mark { color: #8c4714; }
 .pdf-comment-result[aria-current='true'] .pdf-comment-snippet mark { color: #ffd09d; }
@@ -258,15 +257,33 @@
 
 .pdf-comments-footer {
 	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(0, 0.7fr);
 	align-items: center;
 	justify-items: center;
 	gap: 4px;
 	flex: none;
 	padding: 4px 8px;
 	border-top: 1px solid var(--vscode-editorWidget-border);
+	line-height: 1.25;
 }
 .pdf-comments-footer > button { max-width: 100%; overflow-wrap: anywhere; }
+@media (max-width: 420px) {
+	.pdf-comments-footer { font-size: 0.9em; }
+	.pdf-search-window .pdf-comments-footer > button { padding-inline: 3px; }
+}
+.pdf-comments-context {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+	gap: 4px;
+	overflow-wrap: anywhere;
+}
+.pdf-comments-context input {
+	flex: none;
+	margin: 0;
+	accent-color: var(--vscode-focusBorder, Highlight);
+	cursor: pointer;
+}
 .pdf-comments-footer > :first-child { justify-self: start; }
 .pdf-comments-footer > :last-child { justify-self: end; }
 .pdf-search-window .pdf-comments-danger { color: var(--vscode-errorForeground, #f48771); border-color: currentColor; }

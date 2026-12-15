@@ -948,7 +948,7 @@ async function verifyOutline(workbench) {
   await detail.click();
   await frame.locator('.preview[data-current-page="2"]').waitFor();
   await waitForImage(frame.locator('[data-pdf-page="2"]'));
-  await workbench.mouse.move(350, 10);
+  await frame.locator('.preview').hover({ position: { x: 12, y: 12 } });
   await workbench.screenshot({ path: join(run, 'outline.png') });
 
   await tab(basename(files[1])).click();
@@ -1995,6 +1995,7 @@ async function verifyStatusZoom(workbench) {
     .sort((left, right) => right.getBoundingClientRect().right - left.getBoundingClientRect().right)[0] === item), true);
 
   async function setZoom(percent) {
+    await value.fill('');
     await value.fill(String(percent));
     await value.press('Enter');
     await poll(async () => await value.inputValue() === `${percent}%`, `Status bar applies ${percent}% zoom`);
@@ -2061,6 +2062,7 @@ async function verifyOwnedWindow(owner, tool) {
   assert.deepEqual(await tool.evaluate(native => native.pdfutlFirstShow),
     { painted: true, background: '#242424', owned: true }, 'The first visible frame is painted, themed and attached');
   await owner.evaluate(native => native.minimize());
+  await poll(() => owner.evaluate(native => native.isMinimized()), 'The main window finishes minimizing');
   await poll(() => tool.evaluate(native => !native.isVisible()), 'Minimizing the editor hides its tool');
   await owner.evaluate(native => native.restore());
   await poll(() => tool.evaluate(native => native.isVisible() && !native.isMinimized()), 'Restoring the editor restores its tool');
@@ -2279,6 +2281,20 @@ async function verifyDocumentComments(workbench) {
   await firstSnippet.locator('mark').waitFor();
   assert.match(await firstSnippet.locator('mark').textContent(), /^LEDG/);
   assert.match(await firstSnippet.textContent(), /annual review/);
+  const showContext = popup.getByRole('checkbox', { name: 'Показывать расширенный фрагмент' });
+  const highlightedText = await firstSnippet.locator('mark').textContent();
+  const expandedText = await firstSnippet.innerText();
+  assert.ok(await showContext.isChecked());
+  await showContext.press('Space');
+  assert.ok(!await showContext.isChecked());
+  assert.equal(await firstSnippet.innerText(), highlightedText);
+  assert.equal(await firstSnippet.locator('mark').textContent(), highlightedText);
+  assert.deepEqual(await firstSnippet.locator('mark').evaluate(mark => {
+    const style = getComputedStyle(mark);
+    return [style.textDecorationLine, style.backgroundColor, style.color !== getComputedStyle(mark.parentElement).color];
+  }), ['none', 'rgba(0, 0, 0, 0)', true]);
+  await showContext.check();
+  assert.equal(await firstSnippet.innerText(), expandedText);
   const firstKey = await first.getAttribute('data-key');
   const lastKey = await last.getAttribute('data-key');
   const currentMarker = frame.locator('.annotation-marker[aria-current="true"]');
@@ -2607,7 +2623,8 @@ async function verifySearchAcrossWindows(workbench, popup, searchWindow) {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
     }, file);
     try {
-      await secondWorkbench.keyboard.press('Control+o');
+      await secondWorkbench.bringToFront();
+      await chooseMenubarAction(secondWorkbench, 'File', 'Open File...');
       const frame = await pdfFrame(secondWorkbench, basename(file));
       await waitForImage(frame.locator('[data-pdf-page="1"]'));
       await poll(async () => await popup.title() === `Find in ${basename(file)}`, 'The same popup follows a PDF in another workbench window');
