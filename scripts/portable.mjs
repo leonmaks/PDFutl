@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
-import { defaultSettings, electronArchiveHashes, electronVersion, productDisplay, root } from './code-oss.mjs';
-import { includePortableDependencyFile } from './portable-dependencies.mjs';
+import { defaultSettings, electronArchiveHashes, electronVersion, pdfutlProduct, root } from './code-oss.mjs';
+import { includePortableBundleFile, includePortableDependency, includePortableDependencyFile } from './portable-dependencies.mjs';
 
 const targets = {
   win32: {
@@ -72,7 +72,10 @@ try {
   const app = join(distribution, 'resources', 'app');
   await mkdir(app, { recursive: true });
   const out = resolve(bundle);
-  await cp(out, join(app, 'out'), { recursive: true, filter: file => !file.endsWith('.map') });
+  await cp(out, join(app, 'out'), {
+    recursive: true,
+    filter: file => includePortableBundleFile(relative(out, file).split(sep).join('/')),
+  });
   if (process.platform === 'linux') {
     await mkdir(join(app, 'resources', 'linux'), { recursive: true });
     await copyFile(join(source, 'resources', 'linux', 'code.png'), join(app, 'resources', 'linux', 'code.png'));
@@ -85,8 +88,7 @@ try {
     desktopName: 'pdfutl.desktop',
   });
   await writeJson(join(app, 'product.json'), {
-    ...product,
-    ...productDisplay,
+    ...pdfutlProduct(product),
     version: upstreamPkg.version,
     applicationName: 'pdfutl',
     dataFolderName: '.pdfutl',
@@ -112,8 +114,9 @@ try {
   const nativePlatform = `${process.platform}-${process.arch}`;
   for (const dependency of getProductionDependencies(source)) {
     const dependencyPath = relative(source, dependency.folder);
-    const parts = dependencyPath.split(sep);
-    const packageName = parts.slice(parts.lastIndexOf('node_modules') + 1).join('/');
+    const packages = dependencyPath.split(sep).join('/').split(/(?:^|\/)node_modules\//).slice(1);
+    if (packages.some(packageName => !includePortableDependency(packageName))) continue;
+    const packageName = packages.at(-1);
     const destination = join(app, dependencyPath);
     await cp(dependency.source, destination, {
       recursive: true,

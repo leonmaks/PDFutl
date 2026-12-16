@@ -1,7 +1,10 @@
 import { createPdfToolForm, setPdfSnippet } from './pdfToolForm.js';
 import type { PdfCommentsState, PdfCommentsRequest } from './pdfCommentsProtocol.js';
 
-export function createPdfCommentsForm(container: HTMLElement, send: (message: PdfCommentsRequest) => void, close: () => void) {
+export function createPdfCommentsForm(
+  container: HTMLElement, send: (message: PdfCommentsRequest) => void, close: () => void,
+  showExtendedFragment: boolean, saveShowExtendedFragment: (checked: boolean) => void,
+) {
   const shell = createPdfToolForm(container, 'Comments in', 'comments', close);
   const { element, button } = shell;
   const list = element('ol', 'pdf-find-results pdf-comment-results');
@@ -16,10 +19,12 @@ export function createPdfCommentsForm(container: HTMLElement, send: (message: Pd
   const contextLabel = element('label', 'pdf-comments-context');
   const showContext = element('input');
   showContext.type = 'checkbox';
-  showContext.checked = true;
+  showContext.checked = showExtendedFragment;
+  list.toggleAttribute('data-hide-context', !showContext.checked);
   contextLabel.append(showContext, 'Показывать расширенный фрагмент');
   showContext.addEventListener('change', () => {
     list.toggleAttribute('data-hide-context', !showContext.checked);
+    saveShowExtendedFragment(showContext.checked);
   });
   const closeWindow = button('', 'Закрыть окно', 'Закрыть окно');
   footer.append(remove, exportComments, contextLabel, closeWindow);

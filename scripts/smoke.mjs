@@ -79,6 +79,7 @@ try {
     await verifyThreadDialog(workbench);
   } else if (commentsOnly) {
     await verifyDocumentComments(workbench);
+    workbench = await verifyCommentContextPreference(workbench);
   } else if (searchOnly) {
     const tab = workbench.locator('.tab').filter({ hasText: basename(files[0]) }).first();
     await tab.click();
@@ -2467,6 +2468,43 @@ async function verifyDocumentComments(workbench) {
   await poll(() => popup.isClosed(), 'The comments footer closes the window');
   console.log('Document comments follow the PDF, reveal both pages and reflect create, edit, delete and undo with dates.');
   console.log('The comments footer exports anchored and resolved threads and deletes them with undo, retaining PDF highlights.');
+}
+
+async function verifyCommentContextPreference(workbench) {
+  async function openComments(editor) {
+    const frame = await pdfFrame(editor, basename(files[0]));
+    await waitForImage(frame.locator('[data-pdf-page="1"]'));
+    const opened = app.waitForEvent('window');
+    await chooseMenubarAction(editor, 'Annotations', 'All Document Comments');
+    const popup = await opened;
+    const checkbox = popup.getByRole('checkbox', { name: 'Показывать расширенный фрагмент' });
+    await checkbox.waitFor();
+    return { popup, checkbox };
+  }
+
+  const initial = await openComments(workbench);
+  assert.ok(await initial.checkbox.isChecked());
+  await initial.checkbox.uncheck();
+  await initial.popup.getByRole('button', { name: 'Закрыть окно' }).click();
+  await poll(() => initial.popup.isClosed(), 'The comments window closes before reopening');
+  const reopened = await openComments(workbench);
+  assert.ok(!await reopened.checkbox.isChecked(), 'The unchecked preference survives closing the comments window');
+
+  await app.close();
+  app = await launch(workbenchArgs());
+  const restarted = await app.firstWindow({ timeout: 60_000 });
+  await restarted.getByRole('tab').filter({ hasText: basename(files[0]) }).first().click();
+  const restored = await openComments(restarted);
+  assert.ok(!await restored.checkbox.isChecked(), 'The unchecked preference survives restarting PDFutl');
+  assert.equal(await restored.popup.locator('.pdf-comment-results[data-hide-context]').count(), 1);
+  await restored.checkbox.check();
+  await restored.popup.getByRole('button', { name: 'Закрыть окно' }).click();
+  await poll(() => restored.popup.isClosed(), 'The comments window closes before reopening again');
+  const expanded = await openComments(restarted);
+  assert.ok(await expanded.checkbox.isChecked());
+  assert.equal(await expanded.popup.locator('.pdf-comment-results[data-hide-context]').count(), 0);
+  console.log('Comment context preference survives reopening the comments window and restarting PDFutl');
+  return restarted;
 }
 
 async function verifySearchWindow(workbench, frame, tab) {

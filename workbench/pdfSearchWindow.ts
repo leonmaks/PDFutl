@@ -8,6 +8,7 @@ import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { FocusMode, INativeHostService } from '../../../../platform/native/common/native.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { editorBackground } from '../../../../platform/theme/common/colors/editorColors.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { Verbosity } from '../../../common/editor.js';
@@ -57,17 +58,22 @@ const searchTool: Tool<PdfSearchRequest, PdfSearchState> = {
 		return { ...form, connect: (target, carry) => ({ type: 'pdfutl.searchSync', active: true, edit: form.setDocument(target, carry) }) };
 	},
 };
-const commentsTool: Tool<PdfCommentsRequest, PdfCommentsState> = {
-	name: 'comments', open: 'pdfutl.openComments', ready: 'pdfutl.commentsReady',
-	readState: m => m.type === 'pdfutl.commentsState' ? m.state : undefined,
-	readyToShow: state => !state.rows.length || state.exportReady,
-	disconnect: { type: 'pdfutl.commentsSync', active: false },
-	connection: (request, previous) => request.type === 'pdfutl.commentsSync' ? (request.active ? request : undefined) : previous,
-	form(container, send, close) {
-		const form = createPdfCommentsForm(container, send, close);
-		return { ...form, connect(target) { form.setDocument(target); return { type: 'pdfutl.commentsSync', active: true }; } };
-	},
-};
+function createCommentsTool(storage: IStorageService): Tool<PdfCommentsRequest, PdfCommentsState> {
+	const key = 'pdfutl.comments.showExtendedFragment';
+	return {
+		name: 'comments', open: 'pdfutl.openComments', ready: 'pdfutl.commentsReady',
+		readState: m => m.type === 'pdfutl.commentsState' ? m.state : undefined,
+		readyToShow: state => !state.rows.length || state.exportReady,
+		disconnect: { type: 'pdfutl.commentsSync', active: false },
+		connection: (request, previous) => request.type === 'pdfutl.commentsSync' ? (request.active ? request : undefined) : previous,
+		form(container, send, close) {
+			const showExtendedFragment = storage.getBoolean(key, StorageScope.PROFILE, true);
+			const form = createPdfCommentsForm(container, send, close, showExtendedFragment,
+				checked => storage.store(key, checked, StorageScope.PROFILE, StorageTarget.USER));
+			return { ...form, connect(target) { form.setDocument(target); return { type: 'pdfutl.commentsSync', active: true }; } };
+		},
+	};
+}
 const threadTool: Tool<PdfThreadRequest, ThreadUpdate> = {
 	name: 'thread', open: 'pdfutl.openThread', ready: 'pdfutl.threadReady',
 	readState: m => m.type === 'pdfutl.threadState' ? m.state : undefined,
@@ -356,11 +362,11 @@ function trackTitleHover(auxiliary: IAuxiliaryWindow, form: Pick<ReturnType<type
 }
 
 class PdfDocumentWindows extends Disposable {
-	constructor(@IInstantiationService instantiation: IInstantiationService) {
+	constructor(@IInstantiationService instantiation: IInstantiationService, @IStorageService storage: IStorageService) {
 		super();
 		this._register(instantiation.createInstance(PdfDocumentWindow<PdfSearchRequest, PdfSearchState>, searchTool));
 		this._register(instantiation.createInstance(PdfDocumentWindow<PdfThreadRequest, ThreadUpdate>, threadTool));
-		this._register(instantiation.createInstance(PdfDocumentWindow<PdfCommentsRequest, PdfCommentsState>, commentsTool));
+		this._register(instantiation.createInstance(PdfDocumentWindow<PdfCommentsRequest, PdfCommentsState>, createCommentsTool(storage)));
 	}
 }
 

@@ -17,6 +17,13 @@ export const productDisplay = {
   nameLong: 'PDFutl',
   reportIssueUrl: 'https://github.com/leonmaks/PDFutl/issues/new',
 };
+
+export function pdfutlProduct(upstreamProduct) {
+  const product = { ...upstreamProduct, ...productDisplay };
+  delete product.copilotVersions;
+  return product;
+}
+
 const sourceRef = '1.147.0';
 const sourceCommit = '8a14f0cc1b08d531eb83255ea3764ae22aa932b5';
 
@@ -86,8 +93,9 @@ function prepare() {
 
   const productFile = join(codeOss, 'product.json');
   const product = JSON.parse(readFileSync(productFile, 'utf8'));
-  if (Object.entries(productDisplay).some(([key, value]) => product[key] !== value)) {
-    writeFileSync(productFile, JSON.stringify({ ...product, ...productDisplay }, null, '\t') + '\n');
+  const configuredProduct = pdfutlProduct(product);
+  if (JSON.stringify(configuredProduct) !== JSON.stringify(product)) {
+    writeFileSync(productFile, JSON.stringify(configuredProduct, null, '\t') + '\n');
   }
 
   // The upstream verifier assumes Microsoft's private build ID. OSS uses the public assets.
@@ -106,6 +114,7 @@ function prepare() {
   if (patched !== checksums) writeFileSync(checksumFile, patched);
 
   prepareElectronApis();
+  prepareWithoutAgentFeatures();
   restoreSidebarActions();
   preparePdfMenubar();
   prepareEditorSplitFrames();
@@ -223,6 +232,88 @@ function prepare() {
     .replace('private async doGetPathsFromLastSession():', 'private async doGetPathsFromLastSession(onlyDocumentWindows = false):')
     .replace(/(lastSessionWindows\.map\(async lastSessionWindow => \{)(\r?\n)(?!\t{5}if \(onlyDocumentWindows)/,
       '$1$2\t\t\t\t\tif (onlyDocumentWindows && (lastSessionWindow.workspace || lastSessionWindow.folderUri || lastSessionWindow.remoteAuthority)) {$2\t\t\t\t\t\treturn undefined;$2\t\t\t\t\t}$2'));
+}
+
+function prepareWithoutAgentFeatures() {
+  function patch(file, marker, edits) {
+    patchCodeOssSource(file, source => {
+      if (source.includes(marker)) return source;
+      for (const [pattern, replacement] of edits) {
+        if (typeof pattern === 'string' ? !source.includes(pattern) : !pattern.test(source)) {
+          throw new Error(`Could not disable agent features in ${file}: ${pattern}`);
+        }
+        source = source.replace(pattern, replacement);
+      }
+      if (!source.includes(marker)) throw new Error(`Missing PDFutl agent feature patch in ${file}`);
+      return source;
+    });
+  }
+
+  patch('code/electron-main/app.ts', '// PDFutl does not launch Agent Host.', [
+    [/^import \{ (?:ElectronAgentHostStarter|AgentHostProcessManager) \}[^\r\n]+\r?\n/gm, ''],
+    [/\t\t\/\/ Agent Host\r?\n[\s\S]*?const agentHostProcessManager = [^\r\n]+/, '\t\t// PDFutl does not launch Agent Host.'],
+    [/,[ \t]*\r?\n[\t ]+agentHostProcessManager\.start\(\)/, ''],
+    [/\t\t\/\/ Handle agents window first based on context[\s\S]*?(?=\t\t\/\/ Then check for windows)/, ''],
+    [/\t\t\tconst agentsWindowProtocolUrlIndex = [\s\S]*?(?=\t\t\t\/\/ Openables can open)/, ''],
+  ]);
+  patch('platform/windows/electron-main/windowsMainService.ts', '// PDFutl has no Agents window.', [
+    [/^import \{ (?:VSBuffer|resolveAgentsWindowFolder, sendAgentsWindowOpenIntent) \}[^\r\n]+\r?\n/gm, ''],
+    ['extUriBiasedIgnorePathCase, isEqual, isEqualAuthority', 'extUriBiasedIgnorePathCase, isEqualAuthority'],
+    ['import { AgentsWindowOpenSource, IAgentsWindowDraft, IAddRemoveFoldersRequest,',
+      'import { IAddRemoveFoldersRequest,'],
+    [/\tasync openAgentsWindow\([^\r\n]+[\s\S]*?(?=\tasync open\()/,
+      '\t// PDFutl has no Agents window.\n\tasync openAgentsWindow(): Promise<ICodeWindow[]> {\n\t\treturn [];\n\t}\n\n'],
+    [/isSessionsWindow: isWorkspaceIdentifier\(options.workspace\) && isEqual\(options.workspace.configPath, this.environmentMainService.agentSessionsWorkspace\),/,
+      'isSessionsWindow: false,'],
+  ]);
+
+  patch('workbench/workbench.desktop.main.ts', 'registerSingleton(IAgentHostService, NullAgentHostService, InstantiationType.Delayed);', [
+    ["import './services/localTranscription/electron-browser/localTranscriptionService.js';",
+      "import './services/localTranscription/browser/localTranscriptionService.js';"],
+    [/^import '\.\/contrib\/agentsVoice\/electron-browser\/agentsVoiceNativeCommands\.js';\r?\n/m, ''],
+    ["import './services/agentHost/electron-browser/agentHostService.js';", `import { InstantiationType } from '../platform/instantiation/common/extensions.js';
+import { NullAgentHostService } from '../platform/agentHost/browser/nullAgentHostService.js';
+import { IAgentHostService } from '../platform/agentHost/common/agentService.js';`],
+    [/(?=^registerSingleton\(IUserDataInitializationService,)/m,
+      'registerSingleton(IAgentHostService, NullAgentHostService, InstantiationType.Delayed);\n'],
+  ]);
+  patch('platform/agentHost/electron-browser/remoteAgentHostService.ts', 'registerSingleton(IRemoteAgentHostService, NullRemoteAgentHostService, InstantiationType.Delayed);', [
+    ["import { IRemoteAgentHostService }", "import { IRemoteAgentHostService, NullRemoteAgentHostService }"],
+    [/^import \{ EditorWindowRemoteAgentHostService \}[^\r\n]+\r?\n/m, ''],
+    ['IRemoteAgentHostService, EditorWindowRemoteAgentHostService,', 'IRemoteAgentHostService, NullRemoteAgentHostService,'],
+  ]);
+  patch('platform/agentHost/browser/agentHostEnablementService.ts', 'super(false, configurationService, contextKeyService, managedSettingsService);', [
+    [/^import \{ isWeb \}[^\r\n]+\r?\n/m, ''],
+    ['super(!isWeb,', 'super(false,'],
+  ]);
+  patch('workbench/workbench.common.main.ts', '// PDFutl omits AI onboarding.', [
+    ["import './contrib/welcomeOnboarding/browser/welcomeOnboarding.contribution.js';", '// PDFutl omits AI onboarding.'],
+  ]);
+  patch('workbench/contrib/welcomeGettingStarted/browser/startupPage.ts', '// PDFutl omits the AI onboarding overlay.', [
+    [/^import \{ (?:IOnboardingService|ONBOARDING_STORAGE_KEY|IChatEntitlementService|isWeb) \}[^\r\n]+\r?\n/gm, ''],
+    [/^\t\t@(?:IOnboardingService|IChatEntitlementService)[^\r\n]+\r?\n/gm, ''],
+    ['this.tryShowOnboarding();', '// PDFutl omits the AI onboarding overlay.'],
+    [/\r?\n\tprivate tryShowOnboarding\(\): void \{[\s\S]*?\r?\n\t\}\r?\n(?=\})/, '\n'],
+  ]);
+  patch('workbench/services/chat/common/chatEntitlementService.ts', "productService.nameShort === 'PDFutl'", [
+    ['if ((isWeb && !environmentService.remoteAuthority && !environmentService.isSessionsWindow)) {',
+      "if (productService.nameShort === 'PDFutl' || (isWeb && !environmentService.remoteAuthority && !environmentService.isSessionsWindow)) {"],
+    ['// hide copilot UI on web if unsupported', '// Hide Copilot UI when chat is unavailable.'],
+  ]);
+  patch('workbench/contrib/chat/electron-browser/chat.contribution.ts', '// PDFutl omits Agents window actions.', [
+    [/^import (?:product from |\{ .* \} from )'[^']+(?:product|agentSessionsActions|agentsWindowInvitation|installDictationModelAction)\.js';\r?\n/gm, ''],
+    [/^registerAction2\(OpenWorkspaceInAgentsWindowAction\);[\s\S]*?(?=^registerAction2\(StartVoiceChatAction\);)/m,
+      '// PDFutl omits Agents window actions.\n'],
+    [/^registerInstallDictationModelAction\(\);\r?\n/m, ''],
+    [/^registerWorkbenchContribution2\((?:OpenWorkspaceInAgentsContribution|AgentsWindowInvitationContribution|CopilotHarnessIntroductionContribution)\.[^\r\n]+\r?\n/gm, ''],
+  ]);
+
+  const buildFile = join(codeOss, 'build', 'next', 'index.ts');
+  const build = readFileSync(buildFile, 'utf8');
+  if (!build.includes('const desktopEntryPoints = [')) throw new Error('Expected the Code-OSS desktop entry points');
+  const filtered = build.replace(/const (?:desktopEntryPoints|codeEntryPoints) = \[[\s\S]*?\r?\n\];/g,
+    entries => entries.replace(/^\t'vs\/(?:sessions\/|platform\/(?:agentHost|localTranscription)\/node\/)[^\r\n]+\r?\n/gm, ''));
+  if (filtered !== build) writeFileSync(buildFile, filtered);
 }
 
 function prepareNavigatorSections() {
