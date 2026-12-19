@@ -1,6 +1,6 @@
 # PDFutl
 
-PDF-просмотрщик на Code-OSS, EmbedPDF 3.7.0 и локальном PDFium WebAssembly. Исполняемая среда — Electron 45.7.0. [Code-OSS](https://github.com/microsoft/vscode) · [EmbedPDF](https://github.com/embedpdf/embed-pdf-viewer) · [Electron 45.7.0](https://github.com/electron/electron/releases/tag/v45.7.0)
+PDF-просмотрщик на Code-OSS, EmbedPDF 3.8.0 и локальном PDFium WebAssembly. Исполняемая среда — Electron 45.8.2. [Code-OSS](https://github.com/microsoft/vscode) · [EmbedPDF](https://github.com/embedpdf/embed-pdf-viewer) · [Electron 45.8.2](https://github.com/electron/electron/releases/tag/v45.8.2)
 
 ## Portable-версия
 
@@ -52,7 +52,7 @@ npm run build:code-oss
 npm run smoke
 ```
 
-`build:code-oss` загружает исходники Code-OSS `1.147.0`, переключает его нативную сборку на Electron `45.7.0` и собирает рабочую область. Для сборки нужны Node.js 24.22.1 или новее из ветки 24, pnpm, Python и MSVC v143 с библиотеками Spectre. Распакуйте официальный архив Windows x64 Electron 45.7.0 в `.upstream/electron-45.7.0` после проверки SHA-256. [Релиз Electron и контрольные суммы](https://github.com/electron/electron/releases/tag/v45.7.0) · [Требования Code-OSS](https://github.com/microsoft/vscode/wiki/How-to-Contribute)
+`build:code-oss` загружает исходники Code-OSS `1.147.0`, переключает его нативную сборку на Electron `45.8.2` и собирает рабочую область. Для сборки нужны Node.js 24.22.1 или новее из ветки 24, pnpm, Python и MSVC v143 с библиотеками Spectre. Распакуйте официальный архив Windows x64 Electron 45.8.2 в `.upstream/electron-45.8.2` после проверки SHA-256. [Релиз Electron и контрольные суммы](https://github.com/electron/electron/releases/tag/v45.8.2) · [Требования Code-OSS](https://github.com/microsoft/vscode/wiki/How-to-Contribute)
 
 `npm run smoke` создаёт два тестовых PDF и запускает интеграционный тест в отдельном профиле. `npm run smoke -- --viewer` проверяет PDF-редактор в изолированном окне того же Electron. `npm run smoke -- --menus` проверяет верхнее меню приложения с тестовым PDF. Скриншоты и сохранённый тестовый PDF появляются в `.smoke`.
 
